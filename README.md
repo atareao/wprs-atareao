@@ -2,9 +2,9 @@
 
 Failing cases per area (latest reports):
 
-- `query-rest.md`: 159
-- `front-end.md`: 588
-- `i18n.md`: 920
+- `query-rest.md`: 0
+- `front-end.md`: 0
+- `i18n.md`: 0
 - `admin.md`: 0
 - `site-editor.md`: 0
 - `media.md`: 0
