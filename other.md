@@ -6,3 +6,4 @@ Largest clusters first: one fix there unblocks the most cases. Reproduce with
 
 - **1** [smoke] native-options:0525: {'results': [False, True, [], True, {'nested': [1, 'x']}, {' vs {'results': [False, True, [], True, {'nested': [1, 'x']}, {'. e.g. `native-options:0525`
 - **1** [smoke] native-options:0567: {'results': ['[1]', False, '[1]', True, 'a:0:{}', {'subject' vs {'results': ['[1]', False, '[1]', True, 'a:0:{}', {'subject'. e.g. `native-options:0567`
+- **1** [smoke] cli:menu: ? differs (). e.g. `cli:menu:item`
