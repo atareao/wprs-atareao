@@ -10,4 +10,4 @@ Failing cases per area (latest reports):
 - `media.md`: 0
 - `block-editor.md`: 0
 - `harness.md`: 1
-- `other.md`: 2
+- `other.md`: 7
