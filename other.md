@@ -11,5 +11,3 @@ Largest clusters first: one fix there unblocks the most cases. Reproduce with
 - **1** [smoke] login:password-reset: ? differs (). e.g. `login:password-reset`
 - **1** [smoke] preview:drafts: ? differs (). e.g. `preview:drafts`
 - **1** [smoke] xmlrpc:core: ? differs (). e.g. `xmlrpc:core`
-- **1** [smoke] cli:transient: ? differs (). e.g. `cli:transient:delete-bulk`
-- **1** [smoke] cli:scaffold: ? differs (). e.g. `cli:scaffold:commands`
