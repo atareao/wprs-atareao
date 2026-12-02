@@ -8,6 +8,6 @@ Failing cases per area (latest reports):
 - `admin.md`: 2
 - `site-editor.md`: 0
 - `media.md`: 2
-- `block-editor.md`: 1
+- `block-editor.md`: 0
 - `harness.md`: 1
-- `other.md`: 7
+- `other.md`: 6
