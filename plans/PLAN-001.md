@@ -66,7 +66,10 @@ Migrar el tema clásico PHP `atareao-theme` a un **Block Theme puro** (sin PHP) 
 - Bloques custom `atareao/*` (podcast-player, contact-form) dependen de Fase 2; los patterns usarán placeholders hasta entonces.
 
 ## Estado
-- [ ] 1.1 Configuración y assets
-- [ ] 1.2 Templates
-- [ ] 1.3 Parts y Patterns
-- [ ] 1.4 Validación
+- [x] 1.1 Configuración y assets (T1.5 screenshot diferido)
+- [x] 1.2 Templates
+- [x] 1.3 Parts y Patterns
+- [x] 1.4 Validación (build + activate + home/search/404; Site Editor y switch TT25 manuales pendientes)
+
+## Decisión de empaquetado (2026-12-05)
+wprs solo renderiza block themes **compilados** (`Bundled` con `include_str!`); no hay descubrimiento runtime desde `wp-content/themes`. Se eligió la **opción B**: empaquetar `atareao-theme` como `Bundled` (como TT25/24/23). Implicación: editar el tema requiere recompilar el binario. Los patterns pasan a `.html` estático (wprs no ejecuta PHP).
