@@ -101,20 +101,11 @@ pub fn register<C: AtareaoContext>(cx: &mut C) {
 
 #### Archive slugs
 
-`PostTypeDef::has_archive` es un `bool` y `PostTypeDef::rewrite_slug` no genera
-rewrite rules, permalinks ni archives hoy. Por tanto, tras S1 **no existen**
-`/tutoriales/` ni `/aplicaciones/` por sí solos.
+`PostTypeDef::has_archive` es un `bool` y no codifica el slug del archivo. S1 no generaba URLs con `rewrite_slug`, así que tras S1 no existían `/tutoriales/` ni `/aplicaciones/`.
 
-S2 (`src/rewrites.rs`, vía `ExtensionContext::register_rewrite_rule`,
-`register_permastruct`, `register_rewrite_tag` y los filtros de permalink) debe:
+**S2.0 (core, ver `wprs-permalinks`) añade al modelo** `archive_slug: Option<String>` y `map_meta_cap: bool`, y genera archivos, singles y links de archivo desde el registro. **S2.1 (plugin, ver `plugin-rewrites`) sólo declara** `archive_slug = "tutoriales"` / `"aplicaciones"` y `map_meta_cap = true` únicamente en `tutorial`; además registra el tag `%tutorial_slug%`, el permastruct de capítulo, las reglas de número/temporada y los redirects 301.
 
-- registrar el archivo de `tutorial` en `/tutoriales/` y el de `aplicacion` en
-  `/aplicaciones/`, con su link de archivo correcto;
-- registrar los permalinks de capítulo (`tutorial/%tutorial_slug%`) y los
-  redirects por número/temporada;
-- revisar `map_meta_cap` para que solo `tutorial` lo active, como el legacy.
-
-No se modifica `PostTypeDef` (S0 ya está fusionado) para esto.
+Esta sección supersede la nota de S1 ("no se modifica `PostTypeDef`"): la auditoría de S2 demostró que el archivo con slug distinto del single no es expresable con el modelo de S0/S1, y que `get_post_type_archive_link` rechazaba los archivos de CPT.
 
 ### Meta Boxes (Admin)
 ```rust

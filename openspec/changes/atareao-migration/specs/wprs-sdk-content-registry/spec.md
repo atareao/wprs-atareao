@@ -137,3 +137,23 @@ pub fn install_capability_map(types: &[(String, String)]); // (singular, plural)
 - Alta de CPTs desde wp-admin o desde base de datos.
 - Registro de meta (`register_meta`) y campos REST por CPT: etapa S3.
 - Rutas REST de colección/ítem para CPTs dinámicos (follow-up T0.14).
+
+---
+
+## Delta S2.0 — `archive_slug` y `map_meta_cap`
+
+**Motivo.** El sitio legacy publica archivos en `/tutoriales/` y `/aplicaciones/` mientras el single vive en `/tutorial/` y `/aplicacion/`. Con `has_archive: bool` + `rewrite_slug` no se puede expresar esa diferencia: R5 describía un comportamiento que S0/S1 no implementaron y que el modelo no podía representar.
+
+**Contrato añadido** (`wprs-model::post::PostTypeDef`):
+```rust
+pub archive_slug: Option<String>, // None => archive_base = rewrite_slug | name
+pub map_meta_cap: bool,          // default false (WordPress: false en CPTs)
+```
+- `archive_slug` sólo es válido con `has_archive = true`; en caso contrario `install_content` falla con `ContentInstallError::ArchiveSlugWithoutArchive`.
+- `archive_base` duplicado entre CPTs, o contra un slug built-in, falla con `ContentInstallError::DuplicateArchiveSlug { slug }`.
+
+**Threading de `map_meta_cap`** (sustituye el `true` hardcodeado de `wprs-auth::capabilities::dynamic_post_type`):
+- `wprs-auth::install_capability_map` recibe `(name, singular, plural, map_meta_cap)` por tipo.
+- `wprs-rest::type_objects` y los volcados de `wprs-xmlrpc`/`wprs-cli`/`wprs-admin` devuelven el valor del `PostTypeDef`.
+
+**R5 (corregida).** `has_archive` + `archive_slug`/`rewrite_slug` producen archivo `/<archive_base>/` y permalink `/<permalink_base>/<postname>/`. La generación de reglas y links es de S2.0 (spec `wprs-permalinks`), no de S0.

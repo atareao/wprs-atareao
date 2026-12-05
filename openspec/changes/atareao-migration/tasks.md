@@ -89,10 +89,15 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [ ] **T2.2** Implement `lib.rs` with `AtareaoFunctionalityPlugin` + `AtareaoContext`
 - [ ] **T2.3** `cpts.rs`: Register 5 CPTs (tutorial, capitulo, aplicacion, podcast, software)
   - [ ] Unit test: each CPT registered, REST endpoints exist
-- [ ] **T2.4** `rewrites.rs`: Register rewrite tags + rules + template redirects
-  - [ ] Test: `/tutorial/slug/3/` → 301 to capítulo permalink
-  - [ ] Test: `/podcast/temporada/2/` → archive season=2
-  - [ ] Test: `/podcast/42/` → 301 to episode permalink
+- [ ] **T2.4** Rewrites, permalinks y redirects (specs `wprs-permalinks`, `wprs-sdk-host-capabilities`, `plugin-rewrites`)
+  - [ ] **T2.4a** Core `PostTypeDef`: `archive_slug` + `map_meta_cap`, defaults y validación (`ArchiveSlugWithoutArchive`, `DuplicateArchiveSlug`)
+  - [ ] **T2.4b** Core: propagar `map_meta_cap` a `wprs-auth::install_capability_map`, `wprs-rest::type_objects` y volcados XML-RPC/CLI/admin
+  - [ ] **T2.4c** Core `wprs-query`: reglas de archivo (`?$`, `page/?n`, feeds) y permastruct de single para CPTs del overlay
+  - [ ] **T2.4d** Core `wprs-feeds`: `get_post_permalink` con permastruct y `get_post_type_archive_link` para CPTs, con filtros `post_type_link` / `post_type_archive_link`
+  - [ ] **T2.4e** Core SDK: `PluginHost::host_redirect` + `host_query_posts`, `Ctx.pending_redirect`, consumo tras `parse_request` y en `template_redirect`, `redirect_response_status`
+  - [ ] **T2.4f** Plugin `rewrites.rs`: tag `%tutorial_slug%`, permastruct de capítulo, reglas de número/temporada, query vars `chapter`/`episode_number`/`season`
+  - [ ] **T2.4g** Plugin: filtro `request` (301 de capítulo/episodio, `season` → `meta_key`/`meta_value`) y `post_type_link` para `%tutorial_slug%`
+  - [ ] **T2.4h** Tests: `/tutorial/slug/3/` → 301; `/podcast/temporada/2/` → 200 con `season=2`; `/podcast/42/` → 301; `/tutoriales/` y `/aplicaciones/` → 200 y `get_post_type_archive_link` correcto; `map_meta_cap` sólo en `tutorial`
 - [ ] **T2.5** `meta_boxes.rs`: Podcast meta, SEO meta, Tools meta
   - [ ] Test: save meta → persists in wp_postmeta
   - [ ] Test: REST field `podcast_meta` returns saved data
