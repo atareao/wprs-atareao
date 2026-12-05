@@ -69,7 +69,7 @@ Y un permastruct de single `{name}` con estructura `"{permalink_base}/%{name}%"`
 - **R1**: CPT con `rewrite_slug` genera single en `/{permalink_base}/<slug>/`.
 - **R2**: `get_post_type_archive_link` devuelve `/{archive_base}/` y aplica el filtro `post_type_archive_link`.
 - **R3**: `GET /tutoriales/` → 200, `is_post_type_archive("tutorial")` true, `post_type=tutorial`.
-- **R4**: `GET /tutoriales/page/2/` → 200 con `paged=2`; `GET /podcast/feed/` → feed del archivo.
+- **R4**: `GET /tutoriales/page/2/` → 200 con `paged=2`; `GET /podcast/rss2/` → feed del archivo (`get_post_type_archive_feed_link` devuelve `/podcast/rss2/`; WordPress genera `/podcast/feed/` para el feed por defecto, divergencia documentada como gap, no cubierta por S2).
 - **R5**: sin `permalink_structure`, los links vuelven a la forma query-string y no aparece ningún 301.
 - **R6**: los built-in no cambian: `cargo test -p wprs-feeds -p wprs-query -p wprs-model` pasa sin editar tests.
 - **R7**: `%tutorial_slug%` sobrevive a `get_permalink` y sólo lo sustituye el filtro `post_type_link`.
