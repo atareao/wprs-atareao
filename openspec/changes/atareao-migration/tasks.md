@@ -98,12 +98,14 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
   - [x] **T2.4f** Plugin `rewrites.rs`: tag `%tutorial_slug%`, permastruct de capítulo, reglas de número/temporada, query vars `chapter`/`episode_number`/`season`
   - [x] **T2.4g** Plugin: filtro `request` (301 de capítulo/episodio, `season` → `meta_key`/`meta_value`) y `post_type_link` para `%tutorial_slug%`
   - [x] **T2.4h** Tests: `/tutorial/slug/3/` → 301; `/podcast/temporada/2/` → 200 con `season=2`; `/podcast/42/` → 301; `/tutoriales/` y `/aplicaciones/` → 200 y `get_post_type_archive_link` correcto; `map_meta_cap` sólo en `tutorial`
-- [ ] **T2.5** `meta_boxes.rs`: Podcast meta, SEO meta, Tools meta
-  - [ ] Test: save meta → persists in wp_postmeta
-  - [ ] Test: REST field `podcast_meta` returns saved data
-- [ ] **T2.6** `rest_fields.rs`: REST post fields + Block Bindings sources
-  - [ ] Test: `atareao/podcast` binding resolves duration/guid
-  - [ ] Test: `atareao/seo` binding resolves meta_title/description
+- [x] **T2.5** `meta.rs` + `meta_boxes.rs`: 9 cajas fieles al legacy (descarga, repositorio, versión, audio, número, temporada, capítulo/tutorial, vistas) con un nonce por caja y numeración automática (`next_podcast_number`, `current_season`, `next_numero_capitulo`)
+  - [x] Test: save con nonce válido → escribe sólo su meta
+  - [x] Test: URL inválida no sobrescribe; nonce inválido o sin `edit_post` → `Err` sin escrituras
+  - [x] Test: `episode_number`/`season`/`numero_capitulo` vacíos → automático (contando borradores, excluyendo el propio post)
+- [x] **T2.6** `rest_fields.rs`: campos REST de sólo lectura `metadata` (podcast) y `seo_description` (7 tipos) + Block Bindings `atareao/podcast` y `atareao/seo`
+  - [x] Test: `atareao/podcast` resuelve `duration` y devuelve `None` para `anchor-guid` vacío
+  - [x] Test: `atareao/seo` resuelve `description` y `None` para clave desconocida
+  - [x] Delta de core: `HostPostQuery::{post_status,orderby,order}` en `wprs-sdk` + `host_query_args`
 
 ### 2.2 Admin Pages (Config)
 - [ ] **T2.7** `admin_pages.rs`: Matrix config page, PocketID config, Mastodon config

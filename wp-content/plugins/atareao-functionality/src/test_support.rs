@@ -76,6 +76,8 @@ pub(crate) struct TestCtx {
     shared_state: SharedStateMap,
     query_count: usize,
     redirect: Option<(String, u16)>,
+    current_post_id: Option<i64>,
+    writes: Vec<(i64, String, String)>,
 }
 
 impl TestCtx {
@@ -99,6 +101,8 @@ impl TestCtx {
             shared_state: SharedStateMap::new(),
             query_count: 0,
             redirect: None,
+            current_post_id: None,
+            writes: Vec::new(),
         }
     }
 
@@ -128,6 +132,21 @@ impl TestCtx {
     /// Number of `host_query_posts` calls so far.
     pub(crate) fn query_count(&self) -> usize {
         self.query_count
+    }
+
+    /// Configure the post returned by `host_current_post_id`.
+    pub(crate) fn set_current_post_id(&mut self, post_id: Option<i64>) {
+        self.current_post_id = post_id;
+    }
+
+    /// Grant a capability so `host_current_user_can(cap)` returns `true`.
+    pub(crate) fn grant_cap(&mut self, cap: &str) {
+        self.caps.insert(cap.to_owned());
+    }
+
+    /// Every `host_update_post_meta` call as `(post_id, key, value)`.
+    pub(crate) fn writes(&self) -> &[(i64, String, String)] {
+        &self.writes
     }
 
     /// Captured `(url, status)` from the first `host_redirect` call.
@@ -302,6 +321,15 @@ impl PluginHost for TestCtx {
     fn host_verify_nonce(&mut self, nonce: &str, action: &str) -> bool {
         nonce == format!("nonce:{action}")
     }
+    fn host_current_post_id(&mut self) -> Option<i64> {
+        self.current_post_id
+    }
+    fn host_post_type(&mut self, post_id: i64) -> Option<String> {
+        self.posts
+            .iter()
+            .find(|post| post.id == post_id)
+            .map(|post| post.post_type.clone())
+    }
     fn host_shared_state(&self) -> &SharedStateMap {
         &self.shared_state
     }
@@ -314,6 +342,8 @@ impl PluginHost for TestCtx {
         key: &str,
         value: &str,
     ) -> Result<(), String> {
+        self.writes
+            .push((post_id, key.to_owned(), value.to_owned()));
         self.postmeta
             .insert((post_id, key.to_owned()), value.to_owned());
         Ok(())
@@ -361,10 +391,19 @@ impl PluginHost for TestCtx {
     fn host_query_posts(&mut self, query: &HostPostQuery) -> Vec<HostPostSummary> {
         self.query_count += 1;
         let limit = query.limit.max(1);
+        // `post_status` is a comma-separated list; `None` means `publish`.
+        let statuses: Vec<&str> = query
+            .post_status
+            .as_deref()
+            .unwrap_or("publish")
+            .split(',')
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+            .collect();
         let mut matches: Vec<&MockPost> = self
             .posts
             .iter()
-            .filter(|post| post.status == "publish")
+            .filter(|post| statuses.contains(&post.status.as_str()))
             .filter(|post| post.post_type == query.post_type)
             .filter(|post| query.slug.as_ref().is_none_or(|slug| &post.slug == slug))
             .filter(|post| query.post_parent.is_none_or(|parent| post.parent == parent))
@@ -377,8 +416,41 @@ impl PluginHost for TestCtx {
                 _ => true,
             })
             .collect();
-        // The runtime orders by `menu_order ID ASC`; `menu_order` is 0 here.
-        matches.sort_by_key(|post| post.id);
+
+        // Mirrors the runtime defaults (`menu_order ID ASC`); `menu_order` is 0
+        // here, so the default order is by id.
+        // Replicates `meta_value_num` in the real `WpQuery`: MySQL casts the
+        // stored value with `+0`, so a value with a non-numeric prefix (`#123`)
+        // sorts as `0` and lands at the bottom. The plugin's `max()` still
+        // reduces every value to its digits, so the order is not the source of
+        // truth for the next number.
+        let numeric_meta = |post: &MockPost| -> i64 {
+            let key = query.meta_key.as_deref().unwrap_or_default();
+            self.postmeta
+                .get(&(post.id, key.to_owned()))
+                .map(|stored| {
+                    let trimmed = stored.trim_start();
+                    let (sign, rest) = match trimmed.strip_prefix('-') {
+                        Some(rest) => (-1, rest),
+                        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+                    };
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    sign * digits.parse::<i64>().unwrap_or(0)
+                })
+                .unwrap_or(0)
+        };
+        match query.orderby.as_deref() {
+            Some("title") => matches.sort_by_key(|post| post.title.to_lowercase()),
+            Some("meta_value_num") => matches.sort_by_key(|post| numeric_meta(post)),
+            _ => matches.sort_by_key(|post| post.id),
+        }
+        if query
+            .order
+            .as_deref()
+            .is_some_and(|order| order.eq_ignore_ascii_case("DESC"))
+        {
+            matches.reverse();
+        }
         matches
             .into_iter()
             .take(limit)

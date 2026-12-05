@@ -63,9 +63,11 @@ Rama: `feature/atareao-plugin-rewrites` · Spec: `plugin-rewrites`
 
 ### S3 — Meta boxes + REST fields + Block Bindings (T2.5–T2.6)
 Rama: `feature/atareao-plugin-meta`
-- **RED**: guardar meta de podcast/SEO persiste en `wp_postmeta`; `podcast_meta` en REST devuelve lo guardado; bindings `atareao/podcast` (duration, guid) y `atareao/seo` (meta_title, description) resuelven; guardar sin permisos falla.
-- **GREEN**: `src/meta_boxes.rs`, `src/rest_fields.rs`.
-- **REFACTOR**.
+- **RED**: render con escape; guardado por caja con su nonce (URL inválida no sobrescribe, nonce inválido y sin `edit_post` no escriben); automáticos (`episode_number`, `season`, `numero_capitulo`) contando borradores y excluyendo el propio post; REST `metadata`/`seo_description`; bindings `atareao/podcast` y `atareao/seo`; guardado en cada tipo ajeno no actúa.
+- **GREEN**: `src/meta.rs`, `src/meta_boxes.rs` (9 cajas), `src/rest_fields.rs`; delta de core `HostPostQuery::{post_status,orderby,order}` y `wprs_sdk::formatting::esc_url_raw`.
+- **REFACTOR**: mock alineado con `WpQuery` (orden `meta_value_num`, estados), docstrings.
+- **Criterio de salida**: 91 tests del plugin y workspace completo verdes; `clippy -D warnings` y `fmt --check` limpios; binario `wprs` compila. Divergencias frente al legacy documentadas en `docs/plugin-meta.md` y en la spec.
+- **Estado**: ✅ completado.
 
 ### S4 — Bloque `atareao/podcast-player` (T3.1–T3.4)
 Rama: `feature/atareao-podcast-player`

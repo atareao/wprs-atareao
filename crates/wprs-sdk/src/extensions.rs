@@ -442,6 +442,12 @@ pub struct HostPostQuery {
     pub post_parent: Option<i64>,
     /// Number of posts to return. `0` is treated as `1`.
     pub limit: usize,
+    /// Comma-separated `post_status` list. `None` means `"publish"`.
+    pub post_status: Option<String>,
+    /// `WP_Query` `orderby`. `None` means `"menu_order ID"`.
+    pub orderby: Option<String>,
+    /// `WP_Query` `order` (`"ASC"`/`"DESC"`). `None` means `"ASC"`.
+    pub order: Option<String>,
 }
 
 /// Standard host capability surface implemented by the WPRS runtime

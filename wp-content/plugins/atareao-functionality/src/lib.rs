@@ -9,8 +9,11 @@
 //!   and `software` (see [`cpts`]).
 //! - Rewrite rules, permalinks and redirects for the atareao.es URL map (see
 //!   [`rewrites`]).
-//! - Later stages add meta boxes, REST fields, block bindings, shortcodes,
-//!   admin pages and the Matrix contact form.
+//! - Nine post-editor meta boxes ([`meta_boxes`]) and the automatic episode,
+//!   chapter and season numbering in [`meta`].
+//! - Two read-only REST fields and two Block Bindings sources
+//!   ([`rest_fields`]).
+//! - Later stages add shortcodes, admin pages and the Matrix contact form.
 //!
 //! # S1/S2 scope and deviations from `specs/plugin-core`
 //!
@@ -40,6 +43,9 @@
 
 pub mod context;
 pub mod cpts;
+pub mod meta;
+pub mod meta_boxes;
+pub mod rest_fields;
 pub mod rewrites;
 
 #[cfg(test)]
@@ -85,6 +91,8 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
 
     fn load(&self, cx: &mut C) {
         rewrites::register(cx);
+        meta_boxes::register(cx);
+        rest_fields::register(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -217,5 +225,66 @@ mod tests {
                 .iter()
                 .any(|(tag, _, _)| tag == "%tutorial_slug%")
         );
+    }
+
+    #[test]
+    fn load_registers_the_meta_boxes_rest_fields_and_bindings() {
+        let mut registry = PluginRegistry::<TestCtx>::new();
+        registry
+            .register(Arc::new(AtareaoFunctionalityPlugin))
+            .expect("register plugin");
+
+        let mut cx = TestCtx::new();
+        let errors = registry.load_active(&[AtareaoFunctionalityPlugin::FILE.to_owned()], &mut cx);
+        assert!(errors.is_empty(), "load must not fail: {errors:?}");
+
+        let ext = cx.extensions_ref();
+        assert_eq!(ext.meta_boxes.len(), 9);
+        let meta_box = |id: &str| {
+            ext.meta_boxes
+                .iter()
+                .find(|reg| reg.id == id)
+                .unwrap_or_else(|| panic!("meta box {id:?} is not registered"))
+        };
+        assert_eq!(
+            meta_box("download_url").post_types,
+            ["aplicacion", "software"]
+        );
+        assert_eq!(meta_box("download_url").context, "normal");
+        assert_eq!(
+            meta_box("repository_url").post_types,
+            ["aplicacion", "software"]
+        );
+        assert_eq!(meta_box("version").context, "side");
+        assert_eq!(meta_box("mp3_url").post_types, ["podcast"]);
+        assert_eq!(meta_box("episode_number").post_types, ["podcast"]);
+        assert_eq!(meta_box("season").context, "side");
+        assert_eq!(meta_box("numero_capitulo").post_types, ["capitulo"]);
+        assert_eq!(meta_box("tutorial_id").post_types, ["capitulo"]);
+        assert_eq!(
+            meta_box("post_views").post_types,
+            [
+                "post",
+                "podcast",
+                "capitulo",
+                "tutorial",
+                "aplicacion",
+                "software"
+            ]
+        );
+
+        let fields: Vec<&str> = ext
+            .rest_post_fields
+            .iter()
+            .map(|reg| reg.field_name.as_str())
+            .collect();
+        assert_eq!(fields, ["metadata", "seo_description"]);
+
+        let sources: Vec<&str> = ext
+            .block_binding_sources
+            .iter()
+            .map(|source| source.name.as_str())
+            .collect();
+        assert_eq!(sources, ["atareao/podcast", "atareao/seo"]);
     }
 }

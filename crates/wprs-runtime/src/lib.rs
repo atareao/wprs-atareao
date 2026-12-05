@@ -2521,15 +2521,21 @@ fn host_query_args(query: &wprs_sdk::HostPostQuery) -> wprs_php::PhpArray {
     }
     let limit = i64::try_from(query.limit.max(1)).unwrap_or(i64::MAX);
     vars.insert(key("posts_per_page"), wprs_php::Value::Int(limit));
+    let post_status = query.post_status.as_deref().unwrap_or("publish");
     vars.insert(
         key("post_status"),
-        wprs_php::Value::String(b"publish".to_vec()),
+        wprs_php::Value::String(post_status.as_bytes().to_vec()),
     );
+    let orderby = query.orderby.as_deref().unwrap_or("menu_order ID");
     vars.insert(
         key("orderby"),
-        wprs_php::Value::String(b"menu_order ID".to_vec()),
+        wprs_php::Value::String(orderby.as_bytes().to_vec()),
     );
-    vars.insert(key("order"), wprs_php::Value::String(b"ASC".to_vec()));
+    let order = query.order.as_deref().unwrap_or("ASC");
+    vars.insert(
+        key("order"),
+        wprs_php::Value::String(order.as_bytes().to_vec()),
+    );
     vars
 }
 
@@ -4149,6 +4155,7 @@ mod tests {
             post_parent: Some(7),
             // `0` means one post.
             limit: 0,
+            ..HostPostQuery::default()
         };
         let args = crate::host_query_args(&query);
         let get = |name: &str| args.get_bytes(name.as_bytes()).cloned();
@@ -4169,6 +4176,30 @@ mod tests {
         );
         assert_eq!(get("order"), Some(Value::String(b"ASC".to_vec())));
 
+        // Explicit ordering/status override the defaults.
+        let ordered = crate::host_query_args(&HostPostQuery {
+            post_type: "podcast".into(),
+            meta_key: Some("number".into()),
+            post_status: Some("publish,private,draft,pending,future".into()),
+            orderby: Some("meta_value_num".into()),
+            order: Some("DESC".into()),
+            ..HostPostQuery::default()
+        });
+        assert_eq!(
+            ordered.get_bytes(b"post_status"),
+            Some(&Value::String(
+                b"publish,private,draft,pending,future".to_vec()
+            ))
+        );
+        assert_eq!(
+            ordered.get_bytes(b"orderby"),
+            Some(&Value::String(b"meta_value_num".to_vec()))
+        );
+        assert_eq!(
+            ordered.get_bytes(b"order"),
+            Some(&Value::String(b"DESC".to_vec()))
+        );
+
         // Unset optional fields are omitted; the limit still defaults to one.
         let minimal = crate::host_query_args(&HostPostQuery {
             post_type: "post".into(),
@@ -4177,5 +4208,18 @@ mod tests {
         assert!(minimal.get_bytes(b"name").is_none());
         assert!(minimal.get_bytes(b"meta_key").is_none());
         assert_eq!(minimal.get_bytes(b"posts_per_page"), Some(&Value::Int(1)));
+        // Defaults survive when the three new fields are unset.
+        assert_eq!(
+            minimal.get_bytes(b"post_status"),
+            Some(&Value::String(b"publish".to_vec()))
+        );
+        assert_eq!(
+            minimal.get_bytes(b"orderby"),
+            Some(&Value::String(b"menu_order ID".to_vec()))
+        );
+        assert_eq!(
+            minimal.get_bytes(b"order"),
+            Some(&Value::String(b"ASC".to_vec()))
+        );
     }
 }

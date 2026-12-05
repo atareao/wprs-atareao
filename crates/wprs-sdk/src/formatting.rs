@@ -48,6 +48,15 @@ pub fn esc_url<C: UrlContext>(cx: &mut C, input: &str) -> Result<String, Protoco
     Ok(String::from_value(val))
 }
 
+/// Mirrors `wp-includes/formatting.php::esc_url_raw()` (storage sanitizer).
+///
+/// Unlike [`esc_url`] (display context, which encodes `&` and `'`), this keeps
+/// query strings intact: `https://x/a?b=1&c=2` is stored verbatim.
+pub fn esc_url_raw<C: UrlContext>(cx: &mut C, input: &str) -> Result<String, ProtocolError> {
+    let val = url::esc_url_raw(cx, Value::String(input.as_bytes().to_vec()), Value::Null)?;
+    Ok(String::from_value(val))
+}
+
 /// Mirrors `wp-includes/formatting.php::sanitize_text_field()`.
 pub fn sanitize_text_field<C: EscapeContext>(
     cx: &mut C,
