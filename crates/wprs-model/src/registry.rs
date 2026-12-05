@@ -4,6 +4,16 @@
 //! plain-permalink single site. Only the properties the query and request
 //! layers read are kept; labels, capabilities and REST settings are not.
 //! `query:registry` compares these tables with the PHP runtime registry.
+//!
+//! Plugins contribute custom post types and taxonomies at boot through
+//! [`install_content`]; the built-in tables stay immutable and the dynamic
+//! entries live in a process-global overlay consulted by [`post_type`],
+//! [`taxonomy`] and [`object_taxonomies`].
+
+use std::fmt;
+use std::sync::OnceLock;
+
+use crate::post_defs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostType {
@@ -77,8 +87,174 @@ pub const POST_TYPES: &[PostType] = &[
     hidden("wp_font_face", None),
 ];
 
+/// Errors produced while installing plugin content definitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentInstallError {
+    /// [`install_content`] was called after the overlay was already populated.
+    AlreadyInstalled,
+    /// Two definitions in the same batch share a name.
+    Duplicate {
+        /// The duplicated key.
+        name: String,
+    },
+    /// A definition collides with a built-in post type or taxonomy.
+    ConflictsWithBuiltin {
+        /// The conflicting key.
+        name: String,
+    },
+}
+
+impl fmt::Display for ContentInstallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyInstalled => write!(f, "content registry was already installed"),
+            Self::Duplicate { name } => write!(f, "{name:?} is declared more than once"),
+            Self::ConflictsWithBuiltin { name } => {
+                write!(
+                    f,
+                    "{name:?} conflicts with a built-in post type or taxonomy"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ContentInstallError {}
+
+/// Dynamic post types and taxonomies installed once at boot.
+struct ExtraRegistry {
+    post_types: Vec<PostType>,
+    taxonomies: Vec<Taxonomy>,
+}
+
+static EXTRA: OnceLock<ExtraRegistry> = OnceLock::new();
+
+/// Leaks process-lifetime memory: `PostType`/`Taxonomy` store `&'static str`
+/// and content definitions are installed exactly once at boot.
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+/// Installs the post types and taxonomies contributed by plugins. Called once
+/// at boot; later calls fail with [`ContentInstallError::AlreadyInstalled`].
+///
+/// Validation (builtin conflicts, then duplicates) runs before the
+/// already-installed check, so a bad batch is still reported after boot.
+pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInstallError> {
+    for def in &defs.post_types {
+        if POST_TYPES.iter().any(|t| t.name == def.name.as_str()) {
+            return Err(ContentInstallError::ConflictsWithBuiltin {
+                name: def.name.clone(),
+            });
+        }
+    }
+    for def in &defs.taxonomies {
+        if TAXONOMIES.iter().any(|t| t.name == def.name.as_str()) {
+            return Err(ContentInstallError::ConflictsWithBuiltin {
+                name: def.name.clone(),
+            });
+        }
+    }
+    for (index, def) in defs.post_types.iter().enumerate() {
+        if defs.post_types[..index]
+            .iter()
+            .any(|prev| prev.name == def.name)
+        {
+            return Err(ContentInstallError::Duplicate {
+                name: def.name.clone(),
+            });
+        }
+    }
+    for (index, def) in defs.taxonomies.iter().enumerate() {
+        if defs.taxonomies[..index]
+            .iter()
+            .any(|prev| prev.name == def.name)
+        {
+            return Err(ContentInstallError::Duplicate {
+                name: def.name.clone(),
+            });
+        }
+    }
+    if EXTRA.get().is_some() {
+        return Err(ContentInstallError::AlreadyInstalled);
+    }
+
+    let post_types: Vec<PostType> = defs
+        .post_types
+        .iter()
+        .map(|def| PostType {
+            name: leak(def.name.clone()),
+            public: def.public,
+            publicly_queryable: def.publicly_queryable,
+            exclude_from_search: def.exclude_from_search,
+            hierarchical: def.hierarchical,
+            query_var: def.query_var.clone().map(leak),
+            has_archive: def.has_archive,
+            builtin: false,
+        })
+        .collect();
+    let taxonomies: Vec<Taxonomy> = defs
+        .taxonomies
+        .iter()
+        .map(|def| {
+            let object_type: &'static [&'static str] = Box::leak(
+                def.object_types
+                    .iter()
+                    .map(|object_type| leak(object_type.clone()))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            );
+            Taxonomy {
+                name: leak(def.name.clone()),
+                public: def.public,
+                publicly_queryable: def.public,
+                hierarchical: def.hierarchical,
+                query_var: Some(leak(def.name.clone())),
+                rewrite_hierarchical: def.hierarchical,
+                object_type,
+            }
+        })
+        .collect();
+
+    EXTRA
+        .set(ExtraRegistry {
+            post_types,
+            taxonomies,
+        })
+        .map_err(|_| ContentInstallError::AlreadyInstalled)
+}
+
+/// Built-in post types followed by the ones installed from plugins.
+pub fn all_post_types() -> impl Iterator<Item = &'static PostType> {
+    POST_TYPES.iter().chain(
+        EXTRA
+            .get()
+            .into_iter()
+            .flat_map(|extra| extra.post_types.iter()),
+    )
+}
+
+/// Built-in taxonomies followed by the ones installed from plugins.
+pub fn all_taxonomies() -> impl Iterator<Item = &'static Taxonomy> {
+    TAXONOMIES.iter().chain(
+        EXTRA
+            .get()
+            .into_iter()
+            .flat_map(|extra| extra.taxonomies.iter()),
+    )
+}
+
 pub fn post_type(name: &[u8]) -> Option<&'static PostType> {
-    POST_TYPES.iter().find(|t| t.name.as_bytes() == name)
+    POST_TYPES
+        .iter()
+        .find(|t| t.name.as_bytes() == name)
+        .or_else(|| {
+            EXTRA
+                .get()?
+                .post_types
+                .iter()
+                .find(|t| t.name.as_bytes() == name)
+        })
 }
 
 /// post.php::is_post_type_viewable.
@@ -179,13 +355,21 @@ pub const TAXONOMIES: &[Taxonomy] = &[
 ];
 
 pub fn taxonomy(name: &[u8]) -> Option<&'static Taxonomy> {
-    TAXONOMIES.iter().find(|t| t.name.as_bytes() == name)
+    TAXONOMIES
+        .iter()
+        .find(|t| t.name.as_bytes() == name)
+        .or_else(|| {
+            EXTRA
+                .get()?
+                .taxonomies
+                .iter()
+                .find(|t| t.name.as_bytes() == name)
+        })
 }
 
 /// taxonomy.php::get_object_taxonomies for a post type name.
 pub fn object_taxonomies(post_type: &str) -> Vec<&'static str> {
-    TAXONOMIES
-        .iter()
+    all_taxonomies()
         .filter(|t| t.object_type.contains(&post_type))
         .map(|t| t.name)
         .collect()

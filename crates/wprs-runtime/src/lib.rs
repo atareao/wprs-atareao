@@ -354,6 +354,26 @@ enum NewCommand {
     },
 }
 
+/// Installs the CPTs and taxonomies declared by the compiled plugins.
+///
+/// Must be called exactly once, before serving requests. Invalid definitions
+/// abort startup instead of being silently dropped.
+pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result<(), String> {
+    let defs = plugins
+        .content_defs()
+        .map_err(|error| format!("content definitions: {error}"))?;
+    wprs_model::registry::install_content(&defs).map_err(|error| format!("registry: {error}"))?;
+    wprs_rest::install_content_types(&defs).map_err(|error| format!("rest: {error}"))?;
+    let pairs: Vec<(String, String)> = defs
+        .post_types
+        .iter()
+        .map(|def| (def.capability_type.0.clone(), def.capability_type.1.clone()))
+        .collect();
+    wprs_auth::capabilities::install_capability_map(&pairs)
+        .map_err(|error| format!("auth: {error}"))?;
+    Ok(())
+}
+
 /// Request-owned state, extended as WordPress subsystems are ported.
 /// No request state is retained in the worker pool or immutable boot state.
 pub struct Ctx {

@@ -184,7 +184,10 @@ mod terms;
 #[path = "endpoints/wp_rest_themes_controller.rs"]
 pub mod themes;
 mod type_objects;
-pub use type_objects::{PostTypeObject, TaxonomyObject, post_type_object, taxonomy_object};
+pub use type_objects::{
+    ContentTypesInstallError, PostTypeObject, TaxonomyObject, install_content_types,
+    post_type_object, taxonomy_object,
+};
 pub mod url;
 mod url_details;
 pub mod url_details_controller;
