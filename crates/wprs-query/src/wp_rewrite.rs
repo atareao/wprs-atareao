@@ -5,6 +5,7 @@
 //! merged on top of the cached option-derived base.
 use crate::{QueryContext, QueryError};
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 use wprs_php::{Key, PhpArray, Value};
@@ -474,6 +475,19 @@ impl Rewrite {
             .collect()
     }
 
+    /// Extra permastructs ordered most-specific first (most `%tags%`), the order
+    /// their rules merge into the rule set: a shallower permastruct then
+    /// overwrites the shared base rule generated as an intermediate step by a
+    /// deeper one. Shared by [`Self::rewrite_rules_with`] and
+    /// [`Self::rules_by_source`] so `wp rewrite list` mirrors the real order.
+    fn sorted_extras(&self) -> Vec<&Permastruct> {
+        let mut extras: Vec<&Permastruct> = self.extra.iter().collect();
+        // `sort_by_cached_key` calls `tokens` once per permastruct instead of
+        // reallocating a `Vec` for every comparison.
+        extras.sort_by_cached_key(|p| Reverse(tokens(&p.structure).len()));
+        extras
+    }
+
     /// `$non_wp_rules`: plugin rules whose target is not `index.php`. WordPress
     /// keeps them out of `rewrite_rules()`; they feed the redirect generator.
     pub fn non_wp_rules(&self) -> &[(String, String)] {
@@ -767,8 +781,9 @@ impl Rewrite {
 
     /// The rule sets `wp rewrite list` (Rewrite_Command::list_) attributes
     /// stored rules to, in its order: post, date, root, comments, search,
-    /// author, page (page_rewrite_rules), then the extra permastructs. A
-    /// false permastruct generates from '' as PHP's string conversion does.
+    /// author, page (page_rewrite_rules), then the extra permastructs, most
+    /// specific first. A false permastruct generates from '' as PHP's string
+    /// conversion does.
     pub fn rules_by_source(&self) -> Vec<(String, Rules)> {
         let generate = |s: &str, ep: u32, paged: bool, feed: bool, comments: bool, walk: bool| {
             self.generate_rewrite_rules(s, ep, paged, feed, comments, walk)
@@ -847,7 +862,7 @@ impl Rewrite {
                 false,
             ),
         ));
-        for p in &self.extra {
+        for p in self.sorted_extras() {
             out.push((
                 p.name.clone(),
                 page_gen.generate_rewrite_rules(&p.structure, p.ep_mask, true, true, false, true),
@@ -1066,9 +1081,7 @@ impl Rewrite {
         // `tutorial/%tutorial_slug%/%capitulo%` would leave an intermediate
         // `tutorial/([^/]+)/?$ -> tutorial_slug=` rule that shadows
         // `tutorial/([^/]+)/?$ -> tutorial=`.
-        let mut extras: Vec<&Permastruct> = self.extra.iter().collect();
-        extras.sort_by_key(|p| std::cmp::Reverse(tokens(&p.structure).len()));
-        for p in extras {
+        for p in self.sorted_extras() {
             let r = self.generate_rewrite_rules(&p.structure, p.ep_mask, true, true, false, true);
             let mut r = filter(&format!("{}_rewrite_rules", p.name), r)?;
             if p.name == "post_tag" {
@@ -1512,6 +1525,48 @@ mod tests {
                 .0
                 .iter()
                 .any(|(k, _)| k.contains("tutorial"))
+        );
+    }
+
+    #[test]
+    fn rules_by_source_lists_nested_extras_in_merge_order() {
+        let mut rw = Rewrite::new("/%postname%/", "", "", 0, true);
+        rw.add_rewrite_tag("%tutorial_slug%", "([^/]+)", "tutorial_slug=");
+        rw.add_rewrite_tag("%capitulo%", "([^/]+)", "capitulo=");
+        rw.add_permastruct_args("tutorial", "tutorial/%tutorial_slug%", true, EP_PERMALINK);
+        rw.add_permastruct_args(
+            "capitulo",
+            "tutorial/%tutorial_slug%/%capitulo%",
+            true,
+            EP_PERMALINK,
+        );
+
+        let by_source = rw.rules_by_source();
+        let extras: Vec<(String, Rules)> = by_source
+            .into_iter()
+            .filter(|(name, _)| name == "tutorial" || name == "capitulo")
+            .collect();
+        assert_eq!(
+            extras
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["capitulo", "tutorial"],
+            "the most specific permastruct must be listed first"
+        );
+
+        // The extras also form one contiguous slice of rewrite_rules(), in the
+        // same order, so `wp rewrite list` shows the real rule order.
+        let mut extras_rules = Rules::default();
+        for (_, rules) in &extras {
+            extras_rules.merge(rules.clone());
+        }
+        let full = rw.rewrite_rules();
+        assert!(
+            full.0
+                .windows(extras_rules.0.len())
+                .any(|window| window == extras_rules.0.as_slice()),
+            "rules_by_source order must match the rewrite_rules() order"
         );
     }
 

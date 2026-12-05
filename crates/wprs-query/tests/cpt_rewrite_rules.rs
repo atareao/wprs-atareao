@@ -5,6 +5,7 @@
 //! live in this single test binary.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use wprs_cache::ObjectCache;
 use wprs_formatting::OptionSanitizeContext;
@@ -14,7 +15,7 @@ use wprs_formatting::kses::{KsesContext, KsesState};
 use wprs_formatting::protocols::{ProtocolContext, ProtocolState};
 use wprs_formatting::url::UrlContext;
 use wprs_formatting::utf8::Utf8Context;
-use wprs_hooks::{HookContext, Hooks};
+use wprs_hooks::{Callback, HookContext, Hooks};
 use wprs_model::post_defs::{ContentDefs, PostTypeDef};
 use wprs_model::registry;
 use wprs_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
@@ -46,6 +47,13 @@ fn install_defs() {
                     let mut guia = def("guia", Some("guia"), None, false);
                     guia.query_var = Some("guia".to_owned());
                     guia
+                },
+                // A CPT whose `query_var` collides with a built-in (`name`)
+                // must not hijack `?name=`.
+                {
+                    let mut colision = def("colision", Some("colision"), None, false);
+                    colision.query_var = Some("name".to_owned());
+                    colision
                 },
             ],
             taxonomies: Vec::new(),
@@ -236,6 +244,85 @@ fn parse_request_resolves_a_single_without_query_var() {
 
     assert_eq!(var(&wp.query_vars, "post_type").as_deref(), Some("nota"));
     assert_eq!(var(&wp.query_vars, "name").as_deref(), Some("nota-uno"));
+}
+
+/// WP adds each post type `query_var` with `add_query_var()` during
+/// `register_post_type()`, so the `query_vars` filter sees the complete list and
+/// can drop a var. If the var were appended after the filter instead, a plugin
+/// could not remove it.
+#[test]
+fn query_vars_filter_sees_and_can_drop_a_post_type_query_var() {
+    install_defs();
+    let mut ctx = TestCtx::new();
+    ctx.hooks().add(
+        "query_vars",
+        "drop-guia",
+        10,
+        Callback {
+            function: Arc::new(|_ctx: &mut TestCtx, args: &[Value]| {
+                let Value::Array(list) = &args[0] else {
+                    return args[0].clone();
+                };
+                let mut kept = PhpArray::new();
+                for (key, value) in list.iter() {
+                    if !matches!(value, Value::String(slug) if slug.as_slice() == b"guia") {
+                        kept.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Array(kept)
+            }),
+            accepted_args: 1,
+        },
+    );
+
+    let get = PhpArray::new();
+    let post = PhpArray::new();
+    let request = Request {
+        get: &get,
+        post: &post,
+        path: "/guia/guia-uno/",
+        script: "index.php",
+    };
+    let mut wp = Wp::default();
+    assert!(matches!(wp.parse_request(&mut ctx, &request), Ok(true)));
+
+    // The filter dropped `guia`, so its rewrite var is discarded and the
+    // request does not resolve to the `guia` post type.
+    assert!(var(&wp.query_vars, "guia").is_none());
+    assert!(var(&wp.query_vars, "post_type").is_none());
+}
+
+/// A post type whose `query_var` collides with a built-in (`name`) must not
+/// hijack that built-in: `?name=x` stays a plain `name` query instead of
+/// becoming `post_type=<type>&name=x`.
+#[test]
+fn a_post_type_query_var_colliding_with_a_builtin_does_not_hijack_it() {
+    install_defs();
+    let mut ctx = TestCtx::new();
+    let mut get = PhpArray::new();
+    get.insert(
+        Key::from_bytes(b"name".to_vec()),
+        Value::String(b"cualquiera".to_vec()),
+    );
+    let post = PhpArray::new();
+    let request = Request {
+        get: &get,
+        post: &post,
+        path: "/",
+        script: "index.php",
+    };
+    let mut wp = Wp::default();
+    assert!(matches!(wp.parse_request(&mut ctx, &request), Ok(true)));
+
+    assert_eq!(
+        var(&wp.query_vars, "name").as_deref(),
+        Some("cualquiera"),
+        "?name= must keep its built-in meaning"
+    );
+    assert!(
+        var(&wp.query_vars, "post_type").is_none(),
+        "a colliding query_var must not turn ?name= into a post type query"
+    );
 }
 
 /// Minimal request context: options, hooks and cache needed by
