@@ -484,6 +484,8 @@ pub struct ExtensionRegistry<C> {
     pub security_policy: Option<SecurityPolicy>,
     pub security_gate: Option<Arc<dyn SecurityGate>>,
     pub rewrite_extras: RewriteExtras,
+    /// Public query vars plugins asked `parse_request` to keep.
+    pub query_vars: Vec<String>,
 }
 
 impl<C> Default for ExtensionRegistry<C> {
@@ -515,6 +517,7 @@ impl<C> ExtensionRegistry<C> {
             security_policy: None,
             security_gate: None,
             rewrite_extras: RewriteExtras::default(),
+            query_vars: Vec::new(),
         }
     }
 
@@ -531,6 +534,8 @@ impl<C> ExtensionRegistry<C> {
             && self.rewrite_extras.non_wp_rules.is_empty()
             && self.rewrite_extras.endpoints.is_empty()
             && self.rewrite_extras.permastructs.is_empty()
+            && self.rewrite_extras.tags.is_empty()
+            && self.query_vars.is_empty()
     }
 
     pub fn register_admin_page(&mut self, reg: AdminPageRegistration<C>) {
@@ -618,6 +623,18 @@ impl<C> ExtensionRegistry<C> {
             .cloned()
             .collect()
     }
+
+    /// Register a public query var, ignoring duplicates.
+    pub fn register_query_var(&mut self, var: &str) {
+        if !self.query_vars.iter().any(|v| v == var) {
+            self.query_vars.push(var.to_string());
+        }
+    }
+
+    /// Public query vars registered by plugins.
+    pub fn query_vars(&self) -> &[String] {
+        &self.query_vars
+    }
 }
 
 /// Context capability implemented by hosts that support `wprs-sdk` plugin extensions.
@@ -654,6 +671,11 @@ pub trait ExtensionContext: Sized {
         ep_mask: u32,
     ) {
         add_permastruct(self, name, structure, with_front, ep_mask);
+    }
+
+    /// Register a public query var so `parse_request` keeps it.
+    fn register_query_var(&mut self, var: &str) {
+        self.extensions().register_query_var(var);
     }
 }
 
@@ -949,23 +971,24 @@ mod tests {
         let mut cx = DummyCtx::default();
         assert!(cx.extensions_ref().is_empty());
 
-        // Test register_rewrite_tag
+        // Test register_rewrite_tag stores a dedicated tag entry.
         add_rewrite_tag(&mut cx, "%tutorial_slug%", "([^/]+)", "");
         let extras = &cx.extensions_ref().rewrite_extras;
-        assert_eq!(extras.permastructs.len(), 1);
-        assert!(extras.permastructs[0].0 == "tag");
-        assert!(extras.permastructs[0].1.contains("%tutorial_slug%"));
-        assert!(extras.permastructs[0].1.contains("([^/]+)"));
+        assert_eq!(extras.tags.len(), 1);
+        assert_eq!(extras.tags[0].0, "%tutorial_slug%");
+        assert_eq!(extras.tags[0].1, "([^/]+)");
+        assert_eq!(extras.tags[0].2, "tutorial_slug=");
+        assert!(extras.permastructs.is_empty());
 
         // Test empty tag/regex is no-op
         add_rewrite_tag(&mut cx, "", "", "");
         let extras = &cx.extensions_ref().rewrite_extras;
-        assert_eq!(extras.permastructs.len(), 1); // unchanged
+        assert_eq!(extras.tags.len(), 1); // unchanged
 
         // Test invalid tag format (no %) is ignored
         add_rewrite_tag(&mut cx, "invalid_tag", "([^/]+)", "");
         let extras = &cx.extensions_ref().rewrite_extras;
-        assert_eq!(extras.permastructs.len(), 1); // unchanged
+        assert_eq!(extras.tags.len(), 1); // unchanged
     }
 
     #[test]
@@ -1043,5 +1066,22 @@ mod tests {
 
         assert_eq!(extras.extra_rules[0].0, r"^(.+?)/?$");
         assert_eq!(extras.extra_rules_top[0].0, r"^custom/(\d+)/?$");
+    }
+
+    #[test]
+    fn extension_registry_registers_query_vars_without_duplicates() {
+        let mut cx = DummyCtx::default();
+        assert!(cx.extensions_ref().is_empty());
+
+        cx.register_query_var("video_time");
+        cx.register_query_var("tutorial_slug");
+        // Duplicate registration is ignored.
+        cx.register_query_var("video_time");
+
+        assert_eq!(
+            cx.extensions_ref().query_vars(),
+            &["video_time".to_string(), "tutorial_slug".to_string()]
+        );
+        assert!(!cx.extensions_ref().is_empty());
     }
 }

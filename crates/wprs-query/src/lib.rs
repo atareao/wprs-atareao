@@ -89,8 +89,13 @@ pub trait QueryContext: HookContext + OptionsWriteContext {
     }
     /// Access plugin-registered rewrite extras (rules, tags, permastructs).
     /// Returns None if the context doesn't support plugin extensions.
-    fn rewrite_extras(&mut self) -> Option<&mut rewrite_functions::RewriteExtras> {
+    fn plugin_rewrite_extras(&mut self) -> Option<&mut rewrite_functions::RewriteExtras> {
         None
+    }
+    /// Public query vars registered by active plugins, so `parse_request`
+    /// keeps them instead of dropping values produced by plugin rewrite rules.
+    fn plugin_query_vars(&self) -> &[String] {
+        &[]
     }
     /// wpdb::get_col for core-built SQL whose values are already escaped.
     fn query_column(&mut self, sql: &str) -> Result<Vec<Vec<u8>>, QueryError>;

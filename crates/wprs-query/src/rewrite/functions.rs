@@ -63,6 +63,19 @@ pub struct RewriteExtras {
     /// `$endpoints`: `(places, name, query_var)`.
     pub endpoints: Vec<(i64, String, Value)>,
     pub permastructs: Vec<(String, String, bool, u32)>,
+    /// `add_rewrite_tag()` registrations: `(tag, regex, query)`.
+    pub tags: Vec<(String, String, String)>,
+}
+
+impl RewriteExtras {
+    /// True when no rule, tag or permastruct was registered.
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+            && self.permastructs.is_empty()
+            && self.extra_rules_top.is_empty()
+            && self.extra_rules.is_empty()
+            && self.non_wp_rules.is_empty()
+    }
 }
 
 fn set_rule(rules: &mut Vec<(String, String)>, regex: &str, query: &str) {
@@ -124,13 +137,9 @@ pub fn add_rewrite_tag_extras(extras: &mut RewriteExtras, tag: &str, regex: &str
         let qv = tag.trim_matches('%').to_string();
         query = format!("{qv}=");
     }
-    // Store as a permastruct-like entry for later processing by Rewrite::load()
-    extras.permastructs.push((
-        "tag".to_string(),
-        format!("{tag}:{regex}:{query}"),
-        false,
-        0,
-    ));
+    extras
+        .tags
+        .push((tag.to_string(), regex.to_string(), query));
 }
 
 /// `add_permastruct` for `RewriteExtras` — registers a permastruct without needing
