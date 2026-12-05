@@ -40,7 +40,7 @@ Rama: `feature/atareao-plugin-core`
 - **GREEN**: `wp-content/plugins/atareao-functionality/{Cargo.toml, atareao-functionality.php, src/lib.rs, src/context.rs, src/cpts.rs}`; registrar en workspace, en `crates/wprs/Cargo.toml` y en `main.rs`.
 - **REFACTOR**: clippy/fmt.
 - **Decisiones de auditoría**: `rest_base` singular (`tutorial`, `capitulo`, …) porque el legacy no lo declara y WP usa el nombre del CPT; `capability_type = ("post", "posts")` en los cinco, como el legacy; `supports` completo del legacy en los cinco (`title`, `editor`, `author`, `thumbnail`, `excerpt`, `comments`, `revisions`, `custom-fields`, más `page-attributes` solo en `capitulo`).
-- **Desviación — archive slugs**: `PostTypeDef::has_archive` es `bool` y `rewrite_slug` no genera URLs hoy. `/tutoriales/` y `/aplicaciones/` se registran en S2 vía `ExtensionContext`; no se modifica `PostTypeDef` (S0 fusionado).
+- **Desviación — archive slugs**: `PostTypeDef::has_archive` es `bool` y `rewrite_slug` no genera URLs hoy. `/tutoriales/` y `/aplicaciones/` se resuelven en S2.0 añadiendo `archive_slug`/`map_meta_cap` a `PostTypeDef` (esta nota quedó superseded).
 - Contratos: `openspec/changes/atareao-migration/specs/plugin-core/spec.md` §5 CPTs Registration y §Context Trait.
 
 ### S2.0 — Core: permalinks y archivos de CPT + capacidades de plugin
@@ -50,6 +50,7 @@ Rama: `feature/wprs-cpt-permalinks` · Specs: `wprs-permalinks`, `wprs-sdk-host-
 - **GREEN**: `wprs-model/src/post/defs.rs`, `wprs-query/src/wp_rewrite.rs`, `wprs-feeds/src/permalinks.rs`, `wprs-auth/src/capabilities.rs`, `wprs-rest/src/type_objects.rs`, `wprs-sdk/src/extensions.rs`, `wprs-runtime/{lib.rs, ctx/theme.rs, entry_points/index.rs}`, `wprs-theme/{lib.rs, canonical.rs}`.
 - **REFACTOR**: clippy/fmt; sin editar tests existentes de built-ins.
 - **Criterio de salida**: `cargo test --workspace` verde sin editar suites existentes; el plugin de prueba que declara `archive_slug` sirve `/tutoriales/` y `/aplicaciones/` con 200 y su `get_post_type_archive_link`.
+- **Estado**: ✅ completado — PR #7.
 
 ### S2.1 — Plugin: rewrites y redirects (T2.4)
 Rama: `feature/atareao-plugin-rewrites` · Spec: `plugin-rewrites`
@@ -58,6 +59,7 @@ Rama: `feature/atareao-plugin-rewrites` · Spec: `plugin-rewrites`
 - **REFACTOR**: clippy/fmt; revisar que no haya regex inválidas (error case del spec `wprs-sdk-rewrites`).
 - **Criterio de salida**: mismas URLs que producción — `/tutoriales/`, `/aplicaciones/`, `/podcast/`, `/software/` 200; `/podcast/temporada/1|2/` 200; `/podcast/<n>/` 301; `/tutorial/<slug>/<n>/` 301; `map_meta_cap` sólo en `tutorial`.
 - **Orden**: se ejecuta **después** de fusionar S2.0; sin S2.0 los archivos no enrutan y no hay redirect de plugin.
+- **Estado**: ✅ completado — PR #8.
 
 ### S3 — Meta boxes + REST fields + Block Bindings (T2.5–T2.6)
 Rama: `feature/atareao-plugin-meta`
