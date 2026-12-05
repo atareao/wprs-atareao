@@ -75,7 +75,8 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [x] **T0.11** Sitemaps/feeds/xmlrpc iteran `all_post_types()`
   - [x] Test: CPT privado no aparece en sitemap
 - [x] **T0.12** Instalación en `crates/wprs/src/main.rs` + plugin de prueba con 1 CPT y 1 taxonomía
-  - [x] Test de integración: boot → `/wp/v2/types`, archivo y permalink del CPT
+  - [x] Test de integración: boot → `/wp/v2/types` y caps del CPT declarado
+  - [ ] Archivo y permalink reales de los CPTs dinámicos: `PostTypeDef` no los genera; se implementan en **T2.4 (S2)** con rewrite rules/permastructs del plugin
 - [x] **T0.13** Regresión completa: `cargo test --workspace` sin editar tests existentes; clippy y fmt limpios
 
 - [ ] **T0.14** (follow-up) Rutas REST de colección e ítem para CPTs dinámicos: `routes::ROUTES` es estático y los handlers se construyen con el post type fijo

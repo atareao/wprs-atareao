@@ -2889,6 +2889,7 @@ dependencies = [
  "tokio",
  "wprs-admin-screens",
  "wprs-cli",
+ "wprs-plugin-atareao-functionality",
  "wprs-plugin-cf",
  "wprs-plugin-security",
  "wprs-runtime",
@@ -3179,6 +3180,15 @@ dependencies = [
  "serde_json",
  "serde_stacker",
  "stacker",
+]
+
+[[package]]
+name = "wprs-plugin-atareao-functionality"
+version = "2.0.0"
+dependencies = [
+ "wprs-plugin-cf",
+ "wprs-plugin-security",
+ "wprs-sdk",
 ]
 
 [[package]]
