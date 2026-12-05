@@ -369,12 +369,14 @@ impl<C> PluginRegistry<C> {
         let mut taxonomies: Vec<(TaxonomyDef, String)> = Vec::new();
         for (meta, plugin) in &self.plugins {
             for def in plugin.post_types() {
+                def.validate().map_err(ContentDefsError::InvalidPostType)?;
                 if wprs_model::registry::post_type(def.name.as_bytes()).is_some() {
                     return Err(ContentDefsError::ConflictsWithBuiltin { name: def.name });
                 }
                 post_types.push((def, meta.slug.clone()));
             }
             for def in plugin.taxonomies() {
+                def.validate().map_err(ContentDefsError::InvalidTaxonomy)?;
                 if wprs_model::registry::taxonomy(def.name.as_bytes()).is_some() {
                     return Err(ContentDefsError::ConflictsWithBuiltin { name: def.name });
                 }
@@ -562,6 +564,54 @@ mod content_defs_tests {
             Err(ContentDefsError::InvalidTaxonomy(
                 TaxonomyDefError::UnknownObjectType {
                     post_type: "tutorial".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_post_type_name() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.name = "Mal Nombre".to_owned();
+        let registry = registry(vec![TestPlugin::new("alpha").with_post_type(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidPostType(
+                PostTypeDefError::InvalidName {
+                    name: "Mal Nombre".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_post_type_rest_base() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.rest_base = Some("tutorials/v2".to_owned());
+        let registry = registry(vec![TestPlugin::new("alpha").with_post_type(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidPostType(
+                PostTypeDefError::InvalidRestBase {
+                    base: "tutorials/v2".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_taxonomy_name() {
+        let mut def = TaxonomyDef::new("tema", vec!["post".to_owned()]).unwrap();
+        def.name = "Mal Nombre".to_owned();
+        let registry = registry(vec![TestPlugin::new("alpha").with_taxonomy(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidTaxonomy(
+                TaxonomyDefError::InvalidName {
+                    name: "Mal Nombre".to_owned(),
                 }
             ))
         );

@@ -69,9 +69,8 @@ pub struct PostTypeDef {
 impl PostTypeDef {
     /// Build a definition with WordPress defaults for a valid post type key.
     pub fn new(name: &str) -> Result<Self, PostTypeDefError> {
-        validate_post_type_name(name)?;
         let plural = format!("{name}s");
-        Ok(Self {
+        let def = Self {
             name: name.to_owned(),
             label: name.to_owned(),
             public: true,
@@ -85,22 +84,35 @@ impl PostTypeDef {
             supports: vec![PostTypeFeature::Title, PostTypeFeature::Editor],
             capability_type: (name.to_owned(), plural),
             show_in_rest: true,
-        })
+        };
+        def.validate()?;
+        Ok(def)
+    }
+
+    /// Re-check a definition that may have been built field by field: the name
+    /// must still be a valid key and the REST base must not be empty or contain
+    /// slashes or whitespace.
+    pub fn validate(&self) -> Result<(), PostTypeDefError> {
+        validate_post_type_name(&self.name)?;
+        if let Some(base) = &self.rest_base {
+            validate_rest_base(base)?;
+        }
+        Ok(())
     }
 
     /// Override the REST route base, rejecting empty values, slashes and spaces.
     pub fn with_rest_base(mut self, base: impl Into<String>) -> Result<Self, PostTypeDefError> {
         let base = base.into();
-        if base.is_empty() || base.contains('/') || base.chars().any(char::is_whitespace) {
-            return Err(PostTypeDefError::InvalidRestBase { base });
-        }
+        validate_rest_base(&base)?;
         self.rest_base = Some(base);
         Ok(self)
     }
 
     /// REST route base actually used: the override, or `name + "s"`.
-    pub fn effective_rest_base(&self) -> &str {
-        self.rest_base.as_deref().unwrap_or(self.name.as_str())
+    pub fn effective_rest_base(&self) -> String {
+        self.rest_base
+            .clone()
+            .unwrap_or_else(|| format!("{}s", self.name))
     }
 }
 
@@ -172,7 +184,6 @@ impl TaxonomyDef {
     /// `object_types` entries must be well-formed post type keys; whether they
     /// exist is checked by `wprs_sdk::PluginRegistry::content_defs`.
     pub fn new(name: &str, object_types: Vec<String>) -> Result<Self, TaxonomyDefError> {
-        validate_taxonomy_name(name)?;
         for object_type in &object_types {
             if object_type.is_empty()
                 || object_type.chars().count() > MAX_POST_TYPE_NAME_LEN
@@ -183,7 +194,7 @@ impl TaxonomyDef {
                 });
             }
         }
-        Ok(Self {
+        let def = Self {
             name: name.to_owned(),
             label: name.to_owned(),
             object_types,
@@ -192,7 +203,22 @@ impl TaxonomyDef {
             show_in_rest: true,
             rewrite_slug: None,
             rest_base: None,
-        })
+        };
+        def.validate()?;
+        Ok(def)
+    }
+
+    /// Re-check a definition that may have been built field by field: the name
+    /// must still be a valid key and the REST base must not be empty or contain
+    /// slashes or whitespace.
+    pub fn validate(&self) -> Result<(), TaxonomyDefError> {
+        validate_taxonomy_name(&self.name)?;
+        if let Some(base) = &self.rest_base
+            && !is_valid_rest_base(base)
+        {
+            return Err(TaxonomyDefError::InvalidRestBase { base: base.clone() });
+        }
+        Ok(())
     }
 }
 
@@ -211,6 +237,11 @@ pub enum TaxonomyDefError {
         /// The offending post type key.
         post_type: String,
     },
+    /// The REST base is empty or contains slashes or whitespace.
+    InvalidRestBase {
+        /// The rejected REST base.
+        base: String,
+    },
 }
 
 impl fmt::Display for TaxonomyDefError {
@@ -224,6 +255,7 @@ impl fmt::Display for TaxonomyDefError {
             Self::UnknownObjectType { post_type } => {
                 write!(f, "unknown post type {post_type:?}")
             }
+            Self::InvalidRestBase { base } => write!(f, "invalid REST base: {base:?}"),
         }
     }
 }
@@ -301,6 +333,20 @@ impl std::error::Error for ContentDefsError {}
 fn is_valid_key(key: &str) -> bool {
     key.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// A REST base must be a non-empty slug: no slashes and no whitespace.
+fn is_valid_rest_base(base: &str) -> bool {
+    !base.is_empty() && !base.contains('/') && !base.chars().any(char::is_whitespace)
+}
+
+fn validate_rest_base(base: &str) -> Result<(), PostTypeDefError> {
+    if is_valid_rest_base(base) {
+        return Ok(());
+    }
+    Err(PostTypeDefError::InvalidRestBase {
+        base: base.to_owned(),
+    })
 }
 
 fn validate_post_type_name(name: &str) -> Result<(), PostTypeDefError> {
@@ -415,7 +461,8 @@ mod tests {
 
     #[test]
     fn effective_rest_base_defaults_to_plural_name() {
-        let def = PostTypeDef::new("tutorial").unwrap();
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.rest_base = None;
         assert_eq!(def.effective_rest_base(), "tutorials");
     }
 

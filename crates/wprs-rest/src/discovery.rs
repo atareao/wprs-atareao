@@ -218,6 +218,17 @@ const TYPE_EMBED: &[(&str, &[&str])] = &[
     ("template_lock", &[]),
 ];
 
+/// rest_get_route_for_post_type_items; empty when the type advertises no item
+/// route. Plugin post types are listed in `/wp/v2/types` but their collection
+/// routes are a follow-up, so nothing is announced.
+pub(crate) fn route_items(ty: &RestType) -> &'static str {
+    if crate::type_objects::is_dynamic_post_type(ty.name) {
+        ""
+    } else {
+        ty.items_route
+    }
+}
+
 fn prepare_type<C: RestContext>(
     ctx: &mut C,
     ty: &RestType,
@@ -281,8 +292,11 @@ fn prepare_type<C: RestContext>(
     let mut links = Links::new();
     let href = rest_url(ctx, b"wp/v2/types")?;
     add_link(&mut links, "collection", href, Vec::new());
-    let href = rest_url(ctx, ty.items_route.as_bytes())?;
-    add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    let route = route_items(ty);
+    if !route.is_empty() {
+        let href = rest_url(ctx, route.as_bytes())?;
+        add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    }
     finish(ctx, data, links, embed, TYPE_EMBED)
 }
 
@@ -758,8 +772,12 @@ pub(crate) fn route_for_post_type_items<C: RestContext>(
     let Some(ty) = types().find(|ty| ty.name.as_bytes() == post_type) else {
         return Ok(Vec::new());
     };
+    let route = route_items(ty);
+    if route.is_empty() {
+        return Ok(Vec::new());
+    }
     crate::require_unhooked(ctx, "rest_route_for_post_type_items")?;
-    Ok(ty.items_route.as_bytes().to_vec())
+    Ok(route.as_bytes().to_vec())
 }
 
 /// rest_get_route_for_post: '' for a missing post or a type without a route.

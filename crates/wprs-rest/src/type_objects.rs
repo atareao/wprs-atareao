@@ -876,6 +876,17 @@ pub(crate) struct PostTypeEdit {
     pub supports: Value,
 }
 
+/// `is_post_type_viewable`: `publicly_queryable`, or a public built-in type.
+/// Plugin post types only depend on `publicly_queryable`, as in WordPress.
+fn is_viewable(ty: &PostTypeArgs) -> bool {
+    let publicly_queryable = ty.publicly_queryable.unwrap_or(ty.public);
+    if is_dynamic_post_type(ty.name) {
+        publicly_queryable
+    } else {
+        publicly_queryable || ty.public
+    }
+}
+
 pub(crate) fn post_type_edit<C: RestContext>(
     ctx: &mut C,
     ty: &PostTypeArgs,
@@ -886,9 +897,7 @@ pub(crate) fn post_type_edit<C: RestContext>(
     ));
     let show_ui = ty.show_ui.unwrap_or(ty.public);
     let show_in_nav_menus = ty.show_in_nav_menus.unwrap_or(ty.public);
-    // is_post_type_viewable: publicly_queryable, or a public built-in type.
-    let publicly_queryable = ty.publicly_queryable.unwrap_or(ty.public);
-    let viewable = publicly_queryable || ty.public;
+    let viewable = is_viewable(ty);
     let labels = post_type_labels(ctx, ty)?;
     Ok(PostTypeEdit {
         capabilities,
@@ -1194,6 +1203,12 @@ pub(crate) fn taxonomy_args(name: &str) -> Option<&'static TaxonomyArgs> {
         .or_else(|| overlay()?.taxonomies.iter().find(|t| t.name == name))
 }
 
+/// Whether `name` was installed from a plugin definition rather than being one
+/// of the compiled-in core post types.
+pub(crate) fn is_dynamic_post_type(name: &str) -> bool {
+    overlay().is_some_and(|extra| extra.post_types.iter().any(|t| t.name == name))
+}
+
 /// The plugin-contributed registrations installed once at boot.
 struct ExtraTypes {
     /// REST-visible post type registration args, in plugin order.
@@ -1249,14 +1264,6 @@ fn leak_slice<T>(values: Vec<T>) -> &'static [T] {
     Box::leak(values.into_boxed_slice())
 }
 
-/// The `rest_base` WordPress resolves for a post type: the registered base or
-/// `name + "s"`.
-fn effective_rest_base(def: &wprs_model::post_defs::PostTypeDef) -> String {
-    def.rest_base
-        .clone()
-        .unwrap_or_else(|| format!("{}s", def.name))
-}
-
 /// The `rest_base` WordPress resolves for a taxonomy: the registered base or
 /// the taxonomy name.
 fn effective_taxonomy_rest_base(def: &wprs_model::post_defs::TaxonomyDef) -> String {
@@ -1296,7 +1303,7 @@ fn post_type_args_from(def: &wprs_model::post_defs::PostTypeDef) -> PostTypeArgs
         map_meta_cap: true,
         supports: Some(leak_slice(def.supports.iter().map(feature).collect())),
         remove_autosave: false,
-        rest_base: leak(effective_rest_base(def)),
+        rest_base: leak(def.effective_rest_base()),
     }
 }
 
@@ -1381,7 +1388,8 @@ pub fn install_content_types(
                 icon: None,
                 taxonomies: leak_slice(names),
                 rest_base: args.rest_base,
-                items_route: leak(format!("/wp/v2/{}", args.rest_base)),
+                // Dynamic collection routes are not implemented yet.
+                items_route: "",
             }
         })
         .collect();
@@ -1666,6 +1674,9 @@ mod tests {
         tutorial.label = "Tutorials".to_owned();
         tutorial.has_archive = true;
         tutorial.supports = vec![PostTypeFeature::Title, PostTypeFeature::Editor];
+        // Not queryable on the front end while still `public`: `viewable` must
+        // follow publicly_queryable for plugin types.
+        tutorial.publicly_queryable = false;
         let mut software = PostTypeDef::new("software").unwrap();
         software.show_in_rest = false;
         let tema = TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap();
@@ -1679,13 +1690,17 @@ mod tests {
         let args = post_type_args("tutorial").unwrap();
         assert_eq!(args.rest_base, "tutorials");
         assert!(args.public);
+        assert!(!super::is_viewable(args));
         assert!(taxonomy_args("tema").is_some());
 
-        // 4. The discovery overlay exposes the route and its taxonomies.
+        // 4. The discovery overlay lists the type but announces no item route:
+        //    the plugin collection routes are a documented follow-up.
         let ty = crate::discovery::types()
             .find(|t| t.name == "tutorial")
             .unwrap();
-        assert_eq!(ty.items_route, "/wp/v2/tutorials");
+        assert_eq!(ty.rest_base, "tutorials");
+        assert_eq!(ty.items_route, "");
+        assert!(crate::discovery::route_items(ty).is_empty());
         assert_eq!(ty.taxonomies, ["tema"]);
 
         // 5. show_in_rest = false installs nothing.

@@ -184,6 +184,7 @@ fn interpolate(value: &Value) -> Result<Vec<u8>, CapError> {
 
 /// A registered core post type's `map_meta_cap`, `capability_type` (singular
 /// base) and `cap` object, in property order.
+#[derive(Clone, Copy)]
 pub struct PostTypeCaps {
     pub name: &'static str,
     pub map_meta_cap: bool,
@@ -562,15 +563,19 @@ fn dynamic_post_type(singular: String, plural: String) -> PostTypeCaps {
 }
 
 /// Registers the capability maps of dynamic content types, once per process.
-/// `types` holds `(singular, plural)` labels; as in `post_like`, the post type
-/// `name` is the singular. Strings are leaked once at install to keep
-/// [`PostTypeCaps`] `'static`.
-pub fn install_capability_map(types: &[(String, String)]) -> Result<(), CapabilityInstallError> {
+/// `types` holds `(name, singular, plural)`: the post type key as registered,
+/// and the `capability_type` bases. The overlay is indexed under both `name`
+/// and `singular`, because `map_meta_cap` looks it up by post type name while
+/// `capability_type` only names the bases. Strings are leaked once at install
+/// to keep [`PostTypeCaps`] `'static`.
+pub fn install_capability_map(
+    types: &[(String, String, String)],
+) -> Result<(), CapabilityInstallError> {
     if EXTRA.get().is_some() {
         return Err(CapabilityInstallError::AlreadyInstalled);
     }
-    for (singular, plural) in types {
-        for candidate in [singular, plural] {
+    for (name, singular, plural) in types {
+        for candidate in [name, singular, plural] {
             if POST_TYPES.iter().any(|t| t.name == candidate) {
                 return Err(CapabilityInstallError::ConflictsWithBuiltin {
                     name: candidate.clone(),
@@ -578,14 +583,29 @@ pub fn install_capability_map(types: &[(String, String)]) -> Result<(), Capabili
             }
         }
     }
-    let caps = types
-        .iter()
-        .map(|(singular, plural)| dynamic_post_type(singular.clone(), plural.clone()))
-        .collect::<Vec<_>>();
+    let mut caps = Vec::new();
+    for (name, singular, plural) in types {
+        let entry = dynamic_post_type(singular.clone(), plural.clone());
+        if name == singular {
+            caps.push(entry);
+        } else {
+            // One capability set, reachable by the post type name and by the
+            // singular capability base.
+            caps.push(PostTypeCaps {
+                name: leak(name.clone()),
+                ..entry
+            });
+            caps.push(entry);
+        }
+    }
     if EXTRA.set(caps).is_err() {
         return Err(CapabilityInstallError::AlreadyInstalled);
     }
-    let _ = EXTRA_PAIRS.set(types.to_vec());
+    let pairs: Vec<(String, String)> = types
+        .iter()
+        .map(|(_, singular, plural)| (singular.clone(), plural.clone()))
+        .collect();
+    let _ = EXTRA_PAIRS.set(pairs);
     Ok(())
 }
 
@@ -2049,16 +2069,33 @@ mod tests {
     #[test]
     fn install_capability_map_registers_dynamic_cpt_and_role_caps() {
         assert!(post_type(b"capitulo").is_none());
+        assert!(post_type(b"tutorial").is_none());
 
         assert_eq!(
-            install_capability_map(&[("page".to_string(), "pages".to_string())]),
+            install_capability_map(&[(
+                "page".to_string(),
+                "page".to_string(),
+                "pages".to_string()
+            )]),
             Err(CapabilityInstallError::ConflictsWithBuiltin {
                 name: "page".to_string()
             })
         );
 
-        install_capability_map(&[("capitulo".to_string(), "capitulos".to_string())])
-            .expect("fresh install");
+        install_capability_map(&[
+            (
+                "capitulo".to_string(),
+                "capitulo".to_string(),
+                "capitulos".to_string(),
+            ),
+            // A CPT whose capability bases differ from its registered name.
+            (
+                "tutorial".to_string(),
+                "cap".to_string(),
+                "caps".to_string(),
+            ),
+        ])
+        .expect("fresh install");
 
         let cpt = post_type(b"capitulo").expect("installed cpt");
         assert!(cpt.map_meta_cap);
@@ -2084,9 +2121,21 @@ mod tests {
         }
 
         assert_eq!(
-            install_capability_map(&[("otro".to_string(), "otros".to_string())]),
+            install_capability_map(&[(
+                "otro".to_string(),
+                "otro".to_string(),
+                "otros".to_string()
+            )]),
             Err(CapabilityInstallError::AlreadyInstalled)
         );
+
+        // The name-keyed entry resolves to the same caps as the singular key.
+        let tutorial = post_type(b"tutorial").expect("name-keyed overlay entry");
+        assert_eq!(tutorial.capability_type, "cap");
+        assert_eq!(tutorial.get("edit_posts"), Some("edit_caps"));
+        let singular = post_type(b"cap").expect("singular-keyed overlay entry");
+        assert_eq!(singular.capability_type, "cap");
+        assert_eq!(singular.get("edit_posts"), Some("edit_caps"));
 
         let mut roles = PhpArray::new();
         crate::roles::populate_roles(&mut roles).expect("populate roles");
