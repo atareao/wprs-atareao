@@ -373,6 +373,27 @@ mod tests {
         assert!(has_filter(&mut cx, hooks::THE_CONTENT.name));
     }
 
+    /// `esc_url_raw` mirrors the storage sanitizer: it keeps query strings and
+    /// ampersands intact (unlike `esc_url`, which targets HTML display), while
+    /// still refusing a disallowed protocol.
+    #[test]
+    fn esc_url_raw_keeps_query_strings_and_rejects_bad_protocols() {
+        let mut cx = TestCtx::default();
+
+        let kept = crate::formatting::esc_url_raw(&mut cx, "https://x/a.mp3?src=1&v=2")
+            .expect("valid url");
+        assert_eq!(kept, "https://x/a.mp3?src=1&v=2");
+
+        // `esc_url` (display context) would rewrite the `&`.
+        let displayed =
+            crate::formatting::esc_url(&mut cx, "https://x/a.mp3?src=1&v=2").expect("valid url");
+        assert_ne!(displayed, kept);
+
+        let rejected =
+            crate::formatting::esc_url_raw(&mut cx, "javascript:alert(1)").expect("sanitized");
+        assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
     #[test]
     fn host_post_query_defaults_and_unimplemented_capabilities_are_inert() {
         let query = HostPostQuery::default();

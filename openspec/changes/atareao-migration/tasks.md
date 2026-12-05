@@ -89,21 +89,23 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [ ] **T2.2** Implement `lib.rs` with `AtareaoFunctionalityPlugin` + `AtareaoContext`
 - [ ] **T2.3** `cpts.rs`: Register 5 CPTs (tutorial, capitulo, aplicacion, podcast, software)
   - [ ] Unit test: each CPT registered, REST endpoints exist
-- [ ] **T2.4** Rewrites, permalinks y redirects (specs `wprs-permalinks`, `wprs-sdk-host-capabilities`, `plugin-rewrites`)
-  - [ ] **T2.4a** Core `PostTypeDef`: `archive_slug` + `map_meta_cap`, defaults y validación (`ArchiveSlugWithoutArchive`, `DuplicateArchiveSlug`)
-  - [ ] **T2.4b** Core: propagar `map_meta_cap` a `wprs-auth::install_capability_map`, `wprs-rest::type_objects` y volcados XML-RPC/CLI/admin
-  - [ ] **T2.4c** Core `wprs-query`: reglas de archivo (`?$`, `page/?n`, feeds) y permastruct de single para CPTs del overlay
-  - [ ] **T2.4d** Core `wprs-feeds`: `get_post_permalink` con permastruct y `get_post_type_archive_link` para CPTs, con filtros `post_type_link` / `post_type_archive_link`
-  - [ ] **T2.4e** Core SDK: `PluginHost::host_redirect` + `host_query_posts`, `Ctx.pending_redirect`, consumo tras `parse_request` y en `template_redirect`, `redirect_response_status`
-  - [ ] **T2.4f** Plugin `rewrites.rs`: tag `%tutorial_slug%`, permastruct de capítulo, reglas de número/temporada, query vars `chapter`/`episode_number`/`season`
-  - [ ] **T2.4g** Plugin: filtro `request` (301 de capítulo/episodio, `season` → `meta_key`/`meta_value`) y `post_type_link` para `%tutorial_slug%`
-  - [ ] **T2.4h** Tests: `/tutorial/slug/3/` → 301; `/podcast/temporada/2/` → 200 con `season=2`; `/podcast/42/` → 301; `/tutoriales/` y `/aplicaciones/` → 200 y `get_post_type_archive_link` correcto; `map_meta_cap` sólo en `tutorial`
-- [ ] **T2.5** `meta_boxes.rs`: Podcast meta, SEO meta, Tools meta
-  - [ ] Test: save meta → persists in wp_postmeta
-  - [ ] Test: REST field `podcast_meta` returns saved data
-- [ ] **T2.6** `rest_fields.rs`: REST post fields + Block Bindings sources
-  - [ ] Test: `atareao/podcast` binding resolves duration/guid
-  - [ ] Test: `atareao/seo` binding resolves meta_title/description
+- [x] **T2.4** Rewrites, permalinks y redirects (specs `wprs-permalinks`, `wprs-sdk-host-capabilities`, `plugin-rewrites`)
+  - [x] **T2.4a** Core `PostTypeDef`: `archive_slug` + `map_meta_cap`, defaults y validación (`ArchiveSlugWithoutArchive`, `DuplicateArchiveSlug`)
+  - [x] **T2.4b** Core: propagar `map_meta_cap` a `wprs-auth::install_capability_map`, `wprs-rest::type_objects` y volcados XML-RPC/CLI/admin
+  - [x] **T2.4c** Core `wprs-query`: reglas de archivo (`?$`, `page/?n`, feeds) y permastruct de single para CPTs del overlay
+  - [x] **T2.4d** Core `wprs-feeds`: `get_post_permalink` con permastruct y `get_post_type_archive_link` para CPTs, con filtros `post_type_link` / `post_type_archive_link`
+  - [x] **T2.4e** Core SDK: `PluginHost::host_redirect` + `host_query_posts`, `Ctx.pending_redirect`, consumo tras `parse_request` y en `template_redirect`, `redirect_response_status`
+  - [x] **T2.4f** Plugin `rewrites.rs`: tag `%tutorial_slug%`, permastruct de capítulo, reglas de número/temporada, query vars `chapter`/`episode_number`/`season`
+  - [x] **T2.4g** Plugin: filtro `request` (301 de capítulo/episodio, `season` → `meta_key`/`meta_value`) y `post_type_link` para `%tutorial_slug%`
+  - [x] **T2.4h** Tests: `/tutorial/slug/3/` → 301; `/podcast/temporada/2/` → 200 con `season=2`; `/podcast/42/` → 301; `/tutoriales/` y `/aplicaciones/` → 200 y `get_post_type_archive_link` correcto; `map_meta_cap` sólo en `tutorial`
+- [x] **T2.5** `meta.rs` + `meta_boxes.rs`: 9 cajas fieles al legacy (descarga, repositorio, versión, audio, número, temporada, capítulo/tutorial, vistas) con un nonce por caja y numeración automática (`next_podcast_number`, `current_season`, `next_numero_capitulo`)
+  - [x] Test: save con nonce válido → escribe sólo su meta
+  - [x] Test: URL inválida no sobrescribe; nonce inválido o sin `edit_post` → `Err` sin escrituras
+  - [x] Test: `episode_number`/`season`/`numero_capitulo` vacíos → automático (contando borradores, excluyendo el propio post)
+- [x] **T2.6** `rest_fields.rs`: campos REST de sólo lectura `metadata` (podcast) y `seo_description` (7 tipos) + Block Bindings `atareao/podcast` y `atareao/seo`
+  - [x] Test: `atareao/podcast` resuelve `duration` y devuelve `None` para `anchor-guid` vacío
+  - [x] Test: `atareao/seo` resuelve `description` y `None` para clave desconocida
+  - [x] Delta de core: `HostPostQuery::{post_status,orderby,order}` en `wprs-sdk` + `host_query_args`
 
 ### 2.2 Admin Pages (Config)
 - [ ] **T2.7** `admin_pages.rs`: Matrix config page, PocketID config, Mastodon config

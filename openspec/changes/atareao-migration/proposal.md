@@ -84,6 +84,11 @@ wp-content/
 - `WP::parse_request` (core) hace públicas las `query_var` de los CPT viewable, igual que `register_post_type()` con `add_query_var`. Sin ello las reglas de single de CPT (`tutorial=<slug>`) se descartaban y `/tutorial/<slug>/` daba 404 salvo que el plugin registrara a mano cada var.
 - Los permastructs extra (`wprs-query::wp_rewrite`) se fusionan de más específico a menos (más tags primero). Es una divergencia deliberada de WordPress: WP emite también la regla intermedia con tag de un permastruct anidado (`tutorial/%tutorial_slug%/%capitulo%` produce `tutorial/([^/]+)/?$`) y, según el orden de registro, puede tapar el single superficial (`tutorial/([^/]+)/?$` de `tutorial`). Ordenar por especificidad hace el resultado determinista independientemente del orden de registro.
 
+### Delta de core previsto en S3 (2026-12-05)
+
+- `HostPostQuery` gana tres campos opcionales (`post_status`, `orderby`, `order`) que `host_query_args` traduce a query vars cuando están presentes; `None` conserva el comportamiento actual (`publish`, `menu_order ID`, `ASC`). Motivo: la numeración automática del legacy (`class-metaboxes.php::getNextPodcastNumber`/`getNextNumeroCapitulo`) cuenta también borradores, privados y programados, y necesita el máximo de una meta en una sola consulta. Sin estos campos habría que leer la meta de cientos de posts en cada guardado.
+- `wprs_sdk::formatting::esc_url_raw` (wrapper de `esc_url_raw` con protocolos por defecto) para que las meta de URL se guarden sin entidades HTML; `esc_url` de contexto display corrompería los `&` de una query string.
+
 ## Estimación de Esfuerzo
 
 | Fase | Semanas | Descripción |
