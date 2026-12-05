@@ -173,6 +173,16 @@ impl Wp {
             .filter(|t| registry::is_post_type_viewable(t))
             .filter_map(|t| t.query_var.map(|v| (v, t.name)))
             .collect();
+        // `register_post_type()` runs `$wp->add_query_var( $args->query_var )`,
+        // so a post type's `query_var` is public without any plugin help.
+        // Without this the `tutorial=<slug>` var is dropped and `/tutorial/
+        // <slug>/` 404s.
+        for (var, _) in &post_type_vars {
+            let bytes = var.as_bytes();
+            if !public.iter().any(|v| v == bytes) {
+                public.push(bytes.to_vec());
+            }
+        }
         for var in &public {
             let name = Key::from_bytes(var.clone());
             // match_rewrite unset( $_GET['error'] ) for a matched rule or an

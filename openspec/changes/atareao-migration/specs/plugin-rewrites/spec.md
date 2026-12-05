@@ -96,7 +96,9 @@ Los archivos y los singles los genera el core desde `PostTypeDef` (S2.0): el plu
 - Número con ceros (`03`) → 3 (parseo entero).
 - Tutorial llamado `temporada` no rompe `/podcast/temporada/2/`: la regla de podcast es más específica y va en `top`.
 - `/podcast/temporada/abc/` no matchea la regla (regex numérica) → 404.
-- Capítulo con `post_name` numérico (p. ej. `3`) → el redirect no se emite: el destino volvería a matchear la regla numérica y provocaría un bucle 301. Un capítulo así no es servible con este mapa.
+- Capítulo o episodio con `post_name` numérico (p. ej. `3` / `42`) → el redirect no se emite: el destino volvería a matchear la regla numérica y provocaría un bucle 301. Un contenido así no es servible con este mapa.
+- Capítulo legado sin `post_parent` ni meta `tutorial-id` que caiga más allá de los 200 primeros candidatos con el mismo `numero-capitulo`: el redirect no se emite (404 en vez de 301). Aceptado porque el legacy puebla `post_parent`/`tutorial-id` y el desempate real es por meta.
+- `number` de episodio repetido entre temporadas: el redirect va al primero por `menu_order, ID`; la URL no codifica temporada, así que la ambigüedad es la del legacy.
 
 ## Non-Goals
 - Taxonomía `season`: el legacy usa post meta.

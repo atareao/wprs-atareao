@@ -1061,7 +1061,14 @@ impl Rewrite {
                 false,
             ),
         )?;
-        for p in &self.extra {
+        // More specific permastructs (more tags) merge first so a shallower
+        // permastruct's own single rule wins a shared base path. Otherwise
+        // `tutorial/%tutorial_slug%/%capitulo%` would leave an intermediate
+        // `tutorial/([^/]+)/?$ -> tutorial_slug=` rule that shadows
+        // `tutorial/([^/]+)/?$ -> tutorial=`.
+        let mut extras: Vec<&Permastruct> = self.extra.iter().collect();
+        extras.sort_by_key(|p| std::cmp::Reverse(tokens(&p.structure).len()));
+        for p in extras {
             let r = self.generate_rewrite_rules(&p.structure, p.ep_mask, true, true, false, true);
             let mut r = filter(&format!("{}_rewrite_rules", p.name), r)?;
             if p.name == "post_tag" {

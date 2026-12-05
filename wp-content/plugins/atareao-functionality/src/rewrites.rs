@@ -17,10 +17,11 @@
 //! contributes the `%tutorial_slug%` tag and the `post_type_link` filter that
 //! resolves it.
 //!
-//! A chapter whose slug is numeric is **not servable** with this URL map: its
-//! canonical URL `/tutorial/<slug>/<n>/` is the same shape as the numeric
-//! redirect rule, so redirecting to it would loop. [`redirect_chapter`] leaves
-//! such requests untouched instead of emitting a self-referencing 301.
+//! A chapter or episode whose slug is numeric is **not servable** with this
+//! URL map: its canonical URL (`/tutorial/<slug>/<n>/` or `/podcast/<n>/`) is
+//! the same shape as its numeric redirect rule, so redirecting to it would
+//! loop. [`redirect_chapter`] and [`redirect_episode`] leave such requests
+//! untouched instead of emitting a self-referencing 301.
 //!
 //! See `openspec/changes/atareao-migration/specs/plugin-rewrites/spec.md`.
 
@@ -55,6 +56,8 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
     cx.register_query_var("chapter");
     cx.register_query_var("episode_number");
     cx.register_query_var("season");
+    // `capitulo` is a post type `query_var`; `register_post_type()` makes it
+    // public in the core, so the plugin must not register it by hand.
 
     // The `capitulo` permastruct is derived by the core from
     // `PostTypeDef::rewrite_slug`; registering it here would duplicate it.
@@ -194,12 +197,22 @@ fn tutorial_slug_for<C: AtareaoContext>(
 /// ambiguous across tutorials and the candidate set is filtered in Rust. 200
 /// covers the longest tutorial with room to spare while keeping that scan
 /// cheap.
+///
+/// Limitation: if a legacy chapter without `post_parent` falls beyond the first
+/// 200 rows that share the same `numero-capitulo`, the redirect is not emitted
+/// (the request ends as a 404 instead of a 301). This is accepted because the
+/// legacy import populates both `post_parent` and `tutorial-id`, and the real
+/// disambiguation is by meta; the bound only guards a pathological scan.
 const CHAPTER_FALLBACK_LIMIT: usize = 200;
 
 /// Redirect `/tutorial/<slug>/<n>/` to the matching chapter of that tutorial.
 ///
 /// A chapter whose slug is numeric is skipped: its canonical URL has the same
 /// shape as this rule and would loop (see the module docs).
+///
+/// Chapters without `post_parent` are resolved from a bounded meta-only scan
+/// (see [`CHAPTER_FALLBACK_LIMIT`]); a match beyond that window is not
+/// redirected, which surfaces as a 404 rather than a 301.
 fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: Option<&str>) {
     let Some(slug) = tutorial_slug.filter(|slug| !slug.is_empty()) else {
         return;
@@ -225,7 +238,7 @@ fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: O
         ..HostPostQuery::default()
     });
     if let Some(chapter) = precise.first() {
-        redirect_chapter_to(cx, chapter);
+        redirect_unless_numeric_slug(cx, chapter);
         return;
     }
 
@@ -243,19 +256,22 @@ fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: O
         .find(|chapter| chapter_tutorial_id(cx, chapter.id) == Some(tutorial.id));
 
     if let Some(chapter) = chapter.as_ref() {
-        redirect_chapter_to(cx, chapter);
+        redirect_unless_numeric_slug(cx, chapter);
     }
 }
 
-/// Emit the chapter redirect unless its numeric slug would re-match the rule.
-fn redirect_chapter_to<C: AtareaoContext>(cx: &mut C, chapter: &HostPostSummary) {
-    if chapter.slug.parse::<i64>().is_ok() {
+/// Emit a redirect unless the target's numeric slug would re-match its rule.
+fn redirect_unless_numeric_slug<C: AtareaoContext>(cx: &mut C, post: &HostPostSummary) {
+    if post.slug.parse::<i64>().is_ok() {
         return;
     }
-    redirect_to(cx, Some(chapter));
+    redirect_to(cx, Some(post));
 }
 
 /// Redirect `/podcast/<n>/` to the matching episode.
+///
+/// Like chapters, an episode with a numeric slug is skipped: `/podcast/<n>/`
+/// would re-match this rule and loop (see the module docs).
 fn redirect_episode<C: AtareaoContext>(cx: &mut C, number: i64) {
     let episodes = cx.host_query_posts(&HostPostQuery {
         post_type: PODCAST.to_owned(),
@@ -265,7 +281,9 @@ fn redirect_episode<C: AtareaoContext>(cx: &mut C, number: i64) {
         ..HostPostQuery::default()
     });
 
-    redirect_to(cx, episodes.first());
+    if let Some(episode) = episodes.first() {
+        redirect_unless_numeric_slug(cx, episode);
+    }
 }
 
 /// Tutorial ID stored in a chapter's `tutorial-id` meta.
@@ -477,6 +495,8 @@ mod tests {
 
         // `tutorial_slug` must be a registered query var: the chapter rule
         // produces it and `parse_request` drops values for unknown vars.
+        // Post type `query_var`s (`capitulo`, `tutorial`, ...) come from the
+        // core, not the plugin.
         assert_eq!(
             ext.query_vars(),
             ["tutorial_slug", "chapter", "episode_number", "season"]
@@ -1069,5 +1089,23 @@ mod tests {
         );
 
         assert_eq!(link, "http://example.com/tutorial/linux-basico/capitulo-3/");
+    }
+
+    // A numeric episode slug would make `/podcast/<n>/` re-match the numeric
+    // rule, so the filter must not redirect (and must not loop).
+    #[test]
+    fn on_request_does_not_loop_on_a_numeric_episode_slug() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            200,
+            "podcast",
+            "42",
+            "http://example.com/podcast/42/",
+        ));
+        cx.set_meta(200, EPISODE_NUMBER_META, "42");
+
+        on_request(&mut cx, vars(&[("episode_number", "42")]));
+
+        assert_eq!(cx.redirect(), None, "a numeric slug must not redirect");
     }
 }

@@ -81,6 +81,7 @@ wp-content/
 
 ### Delta de core descubierto en S2.1 (2026-12-05)
 - `HostPostSummary` gana `slug: String` (el `post_name`). El filtro `post_type_link` de un capítulo necesita el slug del tutorial padre para sustituir `%tutorial_slug%`; `HostPostSummary` sólo exponía `url`, y parsearla para extraer el slug sería frágil y rompería con permalinks planos.
+- `WP::parse_request` (core) hace públicas las `query_var` de los CPT viewable, igual que `register_post_type()` con `add_query_var`. Sin ello las reglas de single de CPT (`tutorial=<slug>`) se descartaban y `/tutorial/<slug>/` daba 404 salvo que el plugin registrara a mano cada var.
 
 ## Estimación de Esfuerzo
 

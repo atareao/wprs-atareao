@@ -4,9 +4,24 @@
 //! `install_content` is process-global, so the install and every assertion
 //! live in this single test binary.
 
+use std::collections::HashMap;
+
+use wprs_cache::ObjectCache;
+use wprs_formatting::OptionSanitizeContext;
+use wprs_formatting::entities::EntityTables;
+use wprs_formatting::escaping::EscapeContext;
+use wprs_formatting::kses::{KsesContext, KsesState};
+use wprs_formatting::protocols::{ProtocolContext, ProtocolState};
+use wprs_formatting::url::UrlContext;
+use wprs_formatting::utf8::Utf8Context;
+use wprs_hooks::{HookContext, Hooks};
 use wprs_model::post_defs::{ContentDefs, PostTypeDef};
 use wprs_model::registry;
+use wprs_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
+use wprs_php::{Key, PhpArray, Value};
 use wprs_query::rewrite::{Matcher, Rewrite};
+use wprs_query::wp::{Request, Wp};
+use wprs_query::{QueryContext, QueryError, Row};
 
 static INSTALL: std::sync::Once = std::sync::Once::new();
 
@@ -20,6 +35,17 @@ fn install_defs() {
                         def("capitulo", Some("tutorial/%tutorial_slug%"), None, false);
                     capitulo.query_var = Some("capitulo".to_owned());
                     capitulo
+                },
+                // `query_var = None`: the single rule already emits
+                // `post_type=nota&name=`, so it does not need the public list.
+                def("nota", Some("nota"), None, false),
+                // `query_var = Some(...)`: the single rule emits `guia=<slug>`,
+                // so only the core can keep the var and map it back to
+                // `post_type` + `name`.
+                {
+                    let mut guia = def("guia", Some("guia"), None, false);
+                    guia.query_var = Some("guia".to_owned());
+                    guia
                 },
             ],
             taxonomies: Vec::new(),
@@ -158,4 +184,195 @@ fn single_tag_query_uses_query_var_or_falls_back_to_post_type_and_name() {
 
     assert_eq!(tag_query("%tutorial%"), "post_type=tutorial&name=");
     assert_eq!(tag_query("%capitulo%"), "capitulo=");
+}
+
+fn var(array: &PhpArray, name: &str) -> Option<String> {
+    match array.get(&Key::from_bytes(name.as_bytes().to_vec()))? {
+        Value::String(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        Value::Int(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// `register_post_type()` calls `$wp->add_query_var( $args->query_var )`, so the
+/// core must make every viewable post type's `query_var` public on its own: a
+/// plugin never registers it by hand. Without that, the `tutorial=<slug>` var
+/// produced by the single rule is dropped and `/tutorial/<slug>/` 404s.
+#[test]
+fn parse_request_makes_the_post_type_query_var_public() {
+    install_defs();
+    let mut ctx = TestCtx::new();
+    let get = PhpArray::new();
+    let post = PhpArray::new();
+    let request = Request {
+        get: &get,
+        post: &post,
+        path: "/guia/guia-uno/",
+        script: "index.php",
+    };
+    let mut wp = Wp::default();
+    assert!(matches!(wp.parse_request(&mut ctx, &request), Ok(true)));
+
+    assert_eq!(var(&wp.query_vars, "post_type").as_deref(), Some("guia"));
+    assert_eq!(var(&wp.query_vars, "name").as_deref(), Some("guia-uno"));
+}
+
+/// The `query_var = None` path must keep resolving: its rule already rewrites to
+/// `post_type=<type>&name=<slug>`, both core public query vars.
+#[test]
+fn parse_request_resolves_a_single_without_query_var() {
+    install_defs();
+    let mut ctx = TestCtx::new();
+    let get = PhpArray::new();
+    let post = PhpArray::new();
+    let request = Request {
+        get: &get,
+        post: &post,
+        path: "/nota/nota-uno/",
+        script: "index.php",
+    };
+    let mut wp = Wp::default();
+    assert!(matches!(wp.parse_request(&mut ctx, &request), Ok(true)));
+
+    assert_eq!(var(&wp.query_vars, "post_type").as_deref(), Some("nota"));
+    assert_eq!(var(&wp.query_vars, "name").as_deref(), Some("nota-uno"));
+}
+
+/// Minimal request context: options, hooks and cache needed by
+/// `Wp::parse_request` / `Rewrite::load`, plus the query trait defaults.
+struct TestCtx {
+    hooks: Hooks<Self>,
+    cache: ObjectCache,
+    entities: EntityTables,
+    kses: KsesState<OptionError>,
+    protocols: ProtocolState,
+    utf8: Option<bool>,
+    options: HashMap<Vec<u8>, Vec<u8>>,
+}
+
+impl TestCtx {
+    fn new() -> Self {
+        let mut options = HashMap::new();
+        options.insert(b"home".to_vec(), b"http://example.test".to_vec());
+        options.insert(b"siteurl".to_vec(), b"http://example.test".to_vec());
+        options.insert(b"permalink_structure".to_vec(), b"/%postname%/".to_vec());
+        Self {
+            hooks: Hooks::default(),
+            cache: ObjectCache::default(),
+            entities: EntityTables::default(),
+            kses: KsesState::default(),
+            protocols: ProtocolState::default(),
+            utf8: Some(true),
+            options,
+        }
+    }
+}
+
+impl HookContext for TestCtx {
+    fn hooks(&mut self) -> &mut Hooks<Self> {
+        &mut self.hooks
+    }
+}
+
+impl ProtocolContext for TestCtx {
+    fn protocol_state(&mut self) -> &mut ProtocolState {
+        &mut self.protocols
+    }
+}
+
+impl Utf8Context for TestCtx {
+    type Error = OptionError;
+    fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+        Ok(Value::String(b"UTF-8".to_vec()))
+    }
+    fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+        &mut self.utf8
+    }
+}
+
+impl EscapeContext for TestCtx {
+    fn entity_tables(&self) -> &EntityTables {
+        &self.entities
+    }
+}
+
+impl UrlContext for TestCtx {
+    fn url_entity_tables(&self) -> &EntityTables {
+        &self.entities
+    }
+}
+
+impl KsesContext for TestCtx {
+    fn kses_state(&mut self) -> &mut KsesState<Self::Error> {
+        &mut self.kses
+    }
+}
+
+impl OptionSanitizeContext for TestCtx {}
+
+impl OptionsContext for TestCtx {
+    fn cache(&mut self) -> &mut ObjectCache {
+        &mut self.cache
+    }
+    fn option_flags(&self) -> Flags {
+        Flags::default()
+    }
+    fn option_rows(&mut self, _: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+        Ok(self
+            .options
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
+    }
+    fn option_rows_named(&mut self, names: &[Vec<u8>]) -> Result<Rows, OptionError> {
+        Ok(names
+            .iter()
+            .filter_map(|n| self.options.get(n).map(|v| (n.clone(), v.clone())))
+            .collect())
+    }
+    fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+        Ok(self.options.get(name).cloned())
+    }
+}
+
+impl OptionsWriteContext for TestCtx {
+    fn autoload_candidates(
+        &mut self,
+        _: &[Vec<u8>],
+        _: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, OptionError> {
+        Ok(Vec::new())
+    }
+    fn set_autoload_rows(&mut self, _: &[Vec<u8>], _: &[u8]) -> Result<bool, OptionError> {
+        Ok(false)
+    }
+    fn update_option_row(
+        &mut self,
+        _: &[u8],
+        _: &[u8],
+        _: Option<&[u8]>,
+    ) -> Result<bool, OptionError> {
+        Ok(false)
+    }
+    fn insert_option_row(&mut self, _: &[u8], _: &[u8], _: &[u8]) -> Result<bool, OptionError> {
+        Ok(false)
+    }
+    fn option_autoload(&mut self, _: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+        Ok(None)
+    }
+    fn delete_option_row(&mut self, _: &[u8]) -> Result<bool, OptionError> {
+        Ok(false)
+    }
+}
+
+impl QueryContext for TestCtx {
+    fn query_column(&mut self, _: &str) -> Result<Vec<Vec<u8>>, QueryError> {
+        Ok(Vec::new())
+    }
+    fn query_rows(&mut self, _: &str) -> Result<Vec<Row>, QueryError> {
+        Ok(Vec::new())
+    }
+    fn table_prefix(&self) -> String {
+        "wp_".into()
+    }
 }
