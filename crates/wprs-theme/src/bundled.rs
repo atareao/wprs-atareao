@@ -470,10 +470,34 @@ pub(crate) const TWENTY_TWENTY_FOUR_BLOCK_STYLES: &[(&str, &str)] = &[
     ),
 ];
 
-pub static ALL: [&Bundled; 3] = [
+pub static ATAREAO_THEME: Bundled = Bundled {
+    stylesheet: "atareao-theme",
+    theme_json: include_str!("../../../wp-content/themes/atareao-theme/theme.json"),
+    partials: &[],
+    style_variations: &[],
+    file: crate::files::atareao_theme,
+    pattern: crate::patterns::atareao_theme,
+    // The theme enqueues assets/css/theme.css.
+    style: Some(ThemeStyle {
+        handle: "atareao-theme",
+        path: "assets/css/theme.css",
+        ver: "1.0.0",
+        css: include_str!("../../../wp-content/themes/atareao-theme/assets/css/theme.css"),
+    }),
+    block_styles: &[],
+    block_stylesheets: &[],
+    style_css: include_str!("../../../wp-content/themes/atareao-theme/style.css"),
+    screenshot: "screenshot.png",
+    post_formats: None,
+    editor_styles: &[],
+    data: OnceLock::new(),
+};
+
+pub static ALL: [&Bundled; 4] = [
     &TWENTY_TWENTY_FIVE,
     &TWENTY_TWENTY_FOUR,
     &TWENTY_TWENTY_THREE,
+    &ATAREAO_THEME,
 ];
 
 pub fn by_stylesheet(stylesheet: &str) -> Option<&'static Bundled> {
@@ -510,5 +534,21 @@ pub fn active<C: QueryContext>(ctx: &mut C) -> Result<&'static Bundled, ThemeErr
         _ => Err(ThemeError::Unsupported(format!(
             "unbundled or child theme {stylesheet}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_lists_every_bundled_theme() {
+        assert_eq!(ALL.len(), 4);
+        assert!(ALL.iter().any(|theme| theme.stylesheet == "atareao-theme"));
+    }
+
+    #[test]
+    fn by_stylesheet_finds_atareao_theme() {
+        assert!(by_stylesheet("atareao-theme").is_some());
     }
 }
