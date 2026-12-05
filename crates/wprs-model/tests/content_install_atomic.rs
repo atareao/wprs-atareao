@@ -39,6 +39,25 @@ fn install_content_is_atomic_and_reports_the_root_cause() {
     assert!(registry::post_type(b"revista").is_none());
     assert_eq!(registry::all_post_types().count(), builtin_count);
 
+    // 1b. An archive base derived from a `rewrite_slug` with a `%tag%`
+    //     placeholder is refused before mutation: it would leak a literal `%`
+    //     into the archive rules and link. The registry stays installable.
+    let mut tutorial_tag = PostTypeDef::new("tutorial").expect("valid post type name");
+    tutorial_tag.has_archive = true;
+    tutorial_tag.rewrite_slug = Some("tutorial/%tutorial_slug%".to_owned());
+    let percent_batch = ContentDefs {
+        post_types: vec![tutorial_tag],
+        taxonomies: Vec::new(),
+    };
+    match registry::install_content(&percent_batch) {
+        Err(ContentInstallError::InvalidArchiveSlug { slug }) => {
+            assert_eq!(slug, "tutorial/%tutorial_slug%");
+        }
+        other => panic!("expected InvalidArchiveSlug, got {other:?}"),
+    }
+    assert!(registry::post_type(b"tutorial").is_none());
+    assert_eq!(registry::all_post_types().count(), builtin_count);
+
     // 2. The same valid definition installs cleanly once the batch is fixed.
     let valid_only = ContentDefs {
         post_types: vec![with_archive("revista", Some("revista"), None)],

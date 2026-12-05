@@ -263,7 +263,10 @@ mod tests {
     }
 
     #[test]
-    fn redirect_with_newline_in_filtered_location_is_refused() {
+    fn redirect_filter_that_introduces_a_newline_is_refused() {
+        // Exercises the `location != target` branch: a filter rewriting the
+        // Location with a newline is refused. The input CR/LF check itself is
+        // covered by `redirect_with_unsafe_input_location_is_dropped`.
         let mut ctx = MockThemeCtx::new();
         ctx.hooks.add(
             "wp_redirect",

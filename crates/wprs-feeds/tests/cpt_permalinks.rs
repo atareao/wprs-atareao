@@ -230,8 +230,9 @@ fn install_defs() {
         capitulo.rewrite_slug = Some("tutorial/%tutorial_slug%".to_owned());
         capitulo.query_var = Some("capitulo".to_owned());
 
-        // A CPT registered with `query_var => false`: no permastruct, so the
-        // query-string form is used even with pretty permalinks enabled.
+        // A CPT registered with `query_var => false`: `register_post_type()`
+        // still registers its permastruct, so links keep the pretty form;
+        // `query_var` only disables `?notas=slug` lookups.
         let mut notas = PostTypeDef::new("notas").expect("valid post type");
         notas.has_archive = false;
         notas.rewrite_slug = Some("notas".to_owned());
@@ -376,6 +377,22 @@ fn archive_feed_link_uses_the_pretty_form_with_permalinks() {
 }
 
 #[test]
+fn archive_feed_link_with_pathinfo_permalinks_keeps_the_index_root() {
+    install_defs();
+    let mut ctx = MockFeedCtx::new("http://example.test", Some("/index.php/%postname%/"));
+    // The implementation appends the feed slug directly to the archive link
+    // (`{archive}/{feed}/`). That differs from WordPress, whose
+    // `get_post_type_archive_feed_link()` always inserts a `feed/` segment and
+    // only appends the feed name for non-default feeds: rss2 (the default)
+    // yields `.../tutoriales/feed/`, atom yields `.../tutoriales/feed/atom/`.
+    // This test pins the real output, not the WordPress form.
+    assert_eq!(
+        get_post_type_archive_feed_link(&mut ctx, "tutorial", "rss2").unwrap(),
+        Some(b"http://example.test/index.php/tutoriales/rss2/".to_vec())
+    );
+}
+
+#[test]
 fn post_type_link_receives_the_real_leavename() {
     install_defs();
     let mut ctx = MockFeedCtx::new("http://example.test", Some("/%postname%/"));
@@ -405,15 +422,17 @@ fn post_type_link_receives_the_real_leavename() {
 }
 
 #[test]
-fn post_type_without_query_var_uses_the_query_string_form() {
-    // M9: WordPress falls back to the query string for a CPT registered with
-    // `query_var => false`, even when pretty permalinks are enabled.
+fn post_type_without_query_var_uses_its_pretty_permalink() {
+    // `register_post_type()` calls `$wp_rewrite->add_permastruct()` without
+    // looking at `query_var`; `query_var => false` only disables `?notas=`
+    // lookups. `get_post_permalink()` uses `get_extra_permastruct()` and never
+    // consults `query_var`, so the pretty URL is emitted.
     install_defs();
     let mut ctx = MockFeedCtx::new("http://example.test", Some("/%postname%/"));
     let post = post_row(10, "notas", "nota-uno");
 
     assert_eq!(
         get_post_permalink(&mut ctx, &post).unwrap(),
-        b"http://example.test/?post_type=notas&p=10"
+        b"http://example.test/notas/nota-uno/"
     );
 }

@@ -130,6 +130,13 @@ pub enum ContentInstallError {
         /// The duplicated archive base.
         slug: String,
     },
+    /// A post type with `has_archive` derives its archive base from a
+    /// `rewrite_slug` that still carries a `%tag%` placeholder, which cannot
+    /// appear literally in the archive rewrite rules or link.
+    InvalidArchiveSlug {
+        /// The offending archive base.
+        slug: String,
+    },
     /// A post type definition fails its own `validate` (bad name, REST base,
     /// rewrite slug or archive slug). Reported before the registry is mutated.
     InvalidDefinition {
@@ -159,6 +166,12 @@ impl fmt::Display for ContentInstallError {
             }
             Self::DuplicateArchiveSlug { slug } => {
                 write!(f, "archive slug {slug:?} is already in use")
+            }
+            Self::InvalidArchiveSlug { slug } => {
+                write!(
+                    f,
+                    "archive base {slug:?} contains a rewrite placeholder and cannot be used literally"
+                )
             }
             Self::InvalidDefinition { name, reason } => {
                 write!(f, "invalid post type {name:?}: {reason}")
@@ -259,6 +272,9 @@ pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInsta
             continue;
         }
         let base = archive_base(def);
+        if base.contains('%') {
+            return Err(ContentInstallError::InvalidArchiveSlug { slug: base });
+        }
         if RESERVED_ARCHIVE_BASES.contains(&base.as_str())
             || POST_TYPES.iter().any(|t| t.name == base)
             || archive_bases.contains(&base)

@@ -270,11 +270,10 @@ fn custom_post_type_link<C: FeedContext>(
     let Some(def) = wprs_model::registry::post_type_def(&post_type) else {
         return Ok(None);
     };
-    // WordPress registers no permastruct for a post type with
-    // `query_var => false`; its links fall back to the query-string form.
-    if def.query_var.is_none() {
-        return Ok(None);
-    }
+    // `register_post_type()` registers the permastruct regardless of
+    // `query_var`, and `get_post_permalink()` reads it via
+    // `get_extra_permastruct()` without consulting `query_var`. Only
+    // `?type=slug` query lookups are disabled by `query_var => false`.
     let rw = rewrite(ctx)?;
     let Some(template) = rw.extra_permastruct(&def.name) else {
         return Ok(None);
@@ -310,27 +309,6 @@ fn get_post_link_leavename<C: FeedContext>(
         force_plain(ctx, post)?
     };
     if !force_plain && let Some(link) = custom_post_type_link(ctx, post, leavename, &structure)? {
-        return filter_lazy(ctx, "post_type_link", link, || {
-            [
-                crate::content::post_value(post),
-                Value::Bool(leavename),
-                Value::Bool(false),
-            ]
-        });
-    }
-    // A CPT registered with `query_var => false` uses the query-string form
-    // even when pretty permalinks are enabled (WordPress get_post_permalink).
-    if !force_plain
-        && wprs_model::registry::post_type_def(&s(post, "post_type"))
-            .is_some_and(|def| def.query_var.is_none())
-    {
-        let post_type = s(post, "post_type");
-        let query = format!(
-            "?post_type={}&p={}",
-            String::from_utf8_lossy(&post_type),
-            id
-        );
-        let link = home(ctx, query.as_bytes())?;
         return filter_lazy(ctx, "post_type_link", link, || {
             [
                 crate::content::post_value(post),
