@@ -155,6 +155,21 @@ fn grant(roles: &mut PhpArray, role: &str, caps: &str) -> Result<(), OptionError
 pub fn populate<C: RoleContext + OptionsWriteContext>(ctx: &mut C) -> Result<(), OptionError> {
     load(ctx)?;
     let mut roles = ctx.role_state().data.clone().expect("loaded roles");
+    populate_roles(&mut roles)?;
+    ctx.role_state().data = Some(roles.clone());
+    if ctx.role_state().use_db {
+        wprs_options::update(
+            ctx,
+            &ctx.role_key(),
+            Value::Array(roles),
+            &Value::Bool(true),
+        )?;
+    }
+    Ok(())
+}
+
+/// The role-building half of [`populate`], isolated from option persistence.
+pub(crate) fn populate_roles(roles: &mut PhpArray) -> Result<(), OptionError> {
     for (name, display) in [
         ("administrator", "Administrator"),
         ("editor", "Editor"),
@@ -173,45 +188,46 @@ pub fn populate<C: RoleContext + OptionsWriteContext>(ctx: &mut C) -> Result<(),
         }
     }
     grant(
-        &mut roles,
+        roles,
         "administrator",
         "switch_themes edit_themes activate_plugins edit_plugins edit_users edit_files manage_options moderate_comments manage_categories manage_links upload_files import unfiltered_html edit_posts edit_others_posts edit_published_posts publish_posts edit_pages read level_10 level_9 level_8 level_7 level_6 level_5 level_4 level_3 level_2 level_1 level_0",
     )?;
     grant(
-        &mut roles,
+        roles,
         "editor",
         "moderate_comments manage_categories manage_links upload_files unfiltered_html edit_posts edit_others_posts edit_published_posts publish_posts edit_pages read level_7 level_6 level_5 level_4 level_3 level_2 level_1 level_0",
     )?;
     grant(
-        &mut roles,
+        roles,
         "author",
         "upload_files edit_posts edit_published_posts publish_posts read level_2 level_1 level_0",
     )?;
-    grant(&mut roles, "contributor", "edit_posts read level_1 level_0")?;
-    grant(&mut roles, "subscriber", "read level_0")?;
+    grant(roles, "contributor", "edit_posts read level_1 level_0")?;
+    grant(roles, "subscriber", "read level_0")?;
     for role in ["administrator", "editor"] {
         grant(
-            &mut roles,
+            roles,
             role,
             "edit_others_pages edit_published_pages publish_pages delete_pages delete_others_pages delete_published_pages delete_posts delete_others_posts delete_published_posts delete_private_posts edit_private_posts read_private_posts delete_private_pages edit_private_pages read_private_pages",
         )?;
     }
-    grant(&mut roles, "administrator", "delete_users create_users")?;
-    grant(&mut roles, "author", "delete_posts delete_published_posts")?;
-    grant(&mut roles, "contributor", "delete_posts")?;
+    grant(roles, "administrator", "delete_users create_users")?;
+    grant(roles, "author", "delete_posts delete_published_posts")?;
+    grant(roles, "contributor", "delete_posts")?;
     grant(
-        &mut roles,
+        roles,
         "administrator",
         "unfiltered_upload edit_dashboard update_plugins delete_plugins install_plugins update_themes install_themes update_core list_users remove_users promote_users edit_theme_options delete_themes export",
     )?;
-    ctx.role_state().data = Some(roles.clone());
-    if ctx.role_state().use_db {
-        wprs_options::update(
-            ctx,
-            &ctx.role_key(),
-            Value::Array(roles),
-            &Value::Bool(true),
-        )?;
+    // Dynamic CPT caps land here only: existing role sets in `wp_options` are
+    // not rewritten, so a new CPT reaches them when roles are initialized.
+    for (_, plural) in crate::capabilities::installed_pairs() {
+        let caps = format!(
+            "edit_{p} edit_others_{p} edit_published_{p} publish_{p} read_private_{p} delete_{p} delete_others_{p} delete_published_{p} delete_private_{p} edit_private_{p} create_{p}",
+            p = plural
+        );
+        grant(roles, "administrator", &format!("{caps} read_{plural}"))?;
+        grant(roles, "editor", &caps)?;
     }
     Ok(())
 }

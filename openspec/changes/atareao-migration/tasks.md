@@ -58,6 +58,29 @@
   - Nota: T1.29 (Site Editor) y T1.30 (switch TT25) son comprobaciones manuales en admin, pendientes.
   - Decisión: wprs solo renderiza block themes compilados; `atareao-theme` se empaqueta como `Bundled` (opción B). Editar el tema exige recompilar.
 
+## Phase 0.5: Runtime Content Registry (prerrequisito de Fase 2)
+
+Spec: `specs/wprs-sdk-content-registry/spec.md`
+
+- [x] **T0.6** `PostTypeDef`/`TaxonomyDef` + validación en `wprs-model` (`src/post/defs.rs`)
+  - [x] Test: nombre vacío, >20, carácter inválido, `rest_base` inválido
+- [x] **T0.7** `Plugin::post_types()`/`taxonomies()` + `PluginRegistry::content_defs()` con dedupe y conflicto con builtins
+  - [x] Test: duplicado entre plugins, conflicto con `page`, taxonomía sobre CPT inexistente
+- [x] **T0.8** Overlay en `wprs-model::registry` (`install_content`, `all_post_types`, `all_taxonomies`) y migración de los usos de `POST_TYPES`
+  - [x] Test: builtin + dinámico conviven; `install_content` dos veces → error
+- [x] **T0.9** Overlay en `wprs-rest::type_objects` y `/wp/v2/types` dinámico
+  - [x] Test: CPT en `/wp/v2/types`; `show_in_rest = false` no aparece
+- [x] **T0.10** Overlay de capacidades en `wprs-auth`
+  - [x] Test: `editor` tiene `edit_<plural>` del CPT; `subscriber` no
+- [x] **T0.11** Sitemaps/feeds/xmlrpc iteran `all_post_types()`
+  - [x] Test: CPT privado no aparece en sitemap
+- [x] **T0.12** Instalación en `crates/wprs/src/main.rs` + plugin de prueba con 1 CPT y 1 taxonomía
+  - [x] Test de integración: boot → `/wp/v2/types`, archivo y permalink del CPT
+- [x] **T0.13** Regresión completa: `cargo test --workspace` sin editar tests existentes; clippy y fmt limpios
+
+- [ ] **T0.14** (follow-up) Rutas REST de colección e ítem para CPTs dinámicos: `routes::ROUTES` es estático y los handlers se construyen con el post type fijo
+  - [ ] Sin esto, `/wp/v2/types` lista el CPT pero `/wp/v2/<rest_base>` responde 404 y los CPTs no son editables desde el editor de bloques
+
 ## Phase 2: Plugin Core (Weeks 4-7)
 
 ### 2.1 Plugin Scaffold & CPTs

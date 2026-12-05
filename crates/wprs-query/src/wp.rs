@@ -169,8 +169,7 @@ impl Wp {
                 public.push(bytes.to_vec());
             }
         }
-        let post_type_vars: Vec<(&str, &str)> = registry::POST_TYPES
-            .iter()
+        let post_type_vars: Vec<(&str, &str)> = registry::all_post_types()
             .filter(|t| registry::is_post_type_viewable(t))
             .filter_map(|t| t.query_var.map(|v| (v, t.name)))
             .collect();
@@ -220,7 +219,7 @@ impl Wp {
                 self.query_vars.insert(key("name"), value);
             }
         }
-        for t in registry::TAXONOMIES {
+        for t in registry::all_taxonomies() {
             if let Some(var) = t.query_var
                 && let Some(value) = self.query_vars.get(&key(var)).cloned()
             {
@@ -239,10 +238,7 @@ impl Wp {
                 }
             }
         }
-        for t in registry::TAXONOMIES
-            .iter()
-            .filter(|t| !t.publicly_queryable)
-        {
+        for t in registry::all_taxonomies().filter(|t| !t.publicly_queryable) {
             if matches!(self.query_vars.get(&key("taxonomy")), Some(Value::String(s)) if s == t.name.as_bytes())
             {
                 self.query_vars.remove(&key("taxonomy"));
@@ -250,8 +246,7 @@ impl Wp {
             }
         }
         if let Some(post_type) = self.query_vars.get(&key("post_type")).cloned() {
-            let queryable: Vec<&str> = registry::POST_TYPES
-                .iter()
+            let queryable: Vec<&str> = registry::all_post_types()
                 .filter(|t| t.publicly_queryable)
                 .map(|t| t.name)
                 .collect();
@@ -897,10 +892,7 @@ pub fn url_to_postid_rewrite<C: QueryContext>(
                 && PUBLIC_QUERY_VARS.contains(&k_str)
             {
                 vars.insert(k.clone(), v.clone());
-                if let Some(pt) = registry::POST_TYPES
-                    .iter()
-                    .find(|t| t.query_var == Some(k_str))
-                {
+                if let Some(pt) = registry::all_post_types().find(|t| t.query_var == Some(k_str)) {
                     vars.insert(key("post_type"), text(pt.name.as_bytes()));
                     vars.insert(key("name"), v.clone());
                 }

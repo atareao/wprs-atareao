@@ -2,11 +2,13 @@
 
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
+
+use wprs_model::post_defs::{ContentDefs, ContentDefsError, PostTypeDef, TaxonomyDef};
 
 /// Current `wprs-sdk` crate version, checked against plugin manifests and metadata.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -116,6 +118,18 @@ pub trait Plugin<C>: Send + Sync {
     /// Runs on each request when the plugin is active to register hooks, blocks,
     /// shortcodes, REST routes, and admin screens.
     fn load(&self, cx: &mut C);
+
+    /// Custom post types this plugin contributes. Called once at boot, before
+    /// any request is served; not on every request.
+    fn post_types(&self) -> Vec<PostTypeDef> {
+        Vec::new()
+    }
+
+    /// Custom taxonomies this plugin contributes. Called once at boot, before
+    /// any request is served; not on every request.
+    fn taxonomies(&self) -> Vec<TaxonomyDef> {
+        Vec::new()
+    }
 }
 
 /// Errors produced by plugin registration, version validation, or isolated execution.
@@ -345,5 +359,309 @@ impl<C> PluginRegistry<C> {
             }
         }
         errors
+    }
+
+    /// Aggregate the post types and taxonomies declared by every registered
+    /// plugin, rejecting duplicates, built-in collisions and taxonomies
+    /// attached to post types that no built-in or plugin declares.
+    pub fn content_defs(&self) -> Result<ContentDefs, ContentDefsError> {
+        let mut post_types: Vec<(PostTypeDef, String)> = Vec::new();
+        let mut taxonomies: Vec<(TaxonomyDef, String)> = Vec::new();
+        for (meta, plugin) in &self.plugins {
+            for def in plugin.post_types() {
+                def.validate().map_err(ContentDefsError::InvalidPostType)?;
+                if wprs_model::registry::post_type(def.name.as_bytes()).is_some() {
+                    return Err(ContentDefsError::ConflictsWithBuiltin { name: def.name });
+                }
+                post_types.push((def, meta.slug.clone()));
+            }
+            for def in plugin.taxonomies() {
+                def.validate().map_err(ContentDefsError::InvalidTaxonomy)?;
+                if wprs_model::registry::taxonomy(def.name.as_bytes()).is_some() {
+                    return Err(ContentDefsError::ConflictsWithBuiltin { name: def.name });
+                }
+                taxonomies.push((def, meta.slug.clone()));
+            }
+        }
+
+        if let Some((name, owners)) =
+            first_duplicate(post_types.iter().map(|(def, owner)| (&def.name, owner)))
+        {
+            return Err(ContentDefsError::DuplicatePostType { name, owners });
+        }
+        if let Some((name, owners)) =
+            first_duplicate(taxonomies.iter().map(|(def, owner)| (&def.name, owner)))
+        {
+            return Err(ContentDefsError::DuplicateTaxonomy { name, owners });
+        }
+
+        let known: HashSet<&str> = wprs_model::registry::POST_TYPES
+            .iter()
+            .map(|builtin| builtin.name)
+            .chain(post_types.iter().map(|(def, _)| def.name.as_str()))
+            .collect();
+        for (def, _) in &taxonomies {
+            if let Some(missing) = def
+                .object_types
+                .iter()
+                .find(|object_type| !known.contains(object_type.as_str()))
+            {
+                return Err(ContentDefsError::InvalidTaxonomy(
+                    wprs_model::post_defs::TaxonomyDefError::UnknownObjectType {
+                        post_type: missing.clone(),
+                    },
+                ));
+            }
+        }
+
+        Ok(ContentDefs {
+            post_types: post_types.into_iter().map(|(def, _)| def).collect(),
+            taxonomies: taxonomies.into_iter().map(|(def, _)| def).collect(),
+        })
+    }
+}
+
+/// Return the first name declared more than once, with its owners in order.
+fn first_duplicate<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Option<(String, Vec<String>)> {
+    let entries: Vec<(&str, &str)> = entries
+        .map(|(name, owner)| (name.as_str(), owner.as_str()))
+        .collect();
+    for (index, (name, _)) in entries.iter().enumerate() {
+        if entries[..index].iter().any(|(other, _)| other == name) {
+            continue;
+        }
+        let owners: Vec<String> = entries
+            .iter()
+            .filter(|(other, _)| other == name)
+            .map(|(_, owner)| (*owner).to_owned())
+            .collect();
+        if owners.len() > 1 {
+            return Some(((*name).to_owned(), owners));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod content_defs_tests {
+    use super::*;
+    use wprs_model::post_defs::{
+        ContentDefs, ContentDefsError, PostTypeDef, PostTypeDefError, TaxonomyDef, TaxonomyDefError,
+    };
+
+    struct TestPlugin {
+        meta: PluginMeta,
+        post_types: Vec<PostTypeDef>,
+        taxonomies: Vec<TaxonomyDef>,
+    }
+
+    impl TestPlugin {
+        fn new(slug: &str) -> Self {
+            Self {
+                meta: PluginMeta::new(slug, slug, "1.0.0"),
+                post_types: Vec::new(),
+                taxonomies: Vec::new(),
+            }
+        }
+
+        fn with_post_type(mut self, def: PostTypeDef) -> Self {
+            self.post_types.push(def);
+            self
+        }
+
+        fn with_taxonomy(mut self, def: TaxonomyDef) -> Self {
+            self.taxonomies.push(def);
+            self
+        }
+    }
+
+    impl Plugin<()> for TestPlugin {
+        fn meta(&self) -> PluginMeta {
+            self.meta.clone()
+        }
+
+        fn load(&self, _cx: &mut ()) {}
+
+        fn post_types(&self) -> Vec<PostTypeDef> {
+            self.post_types.clone()
+        }
+
+        fn taxonomies(&self) -> Vec<TaxonomyDef> {
+            self.taxonomies.clone()
+        }
+    }
+
+    fn registry(plugins: Vec<TestPlugin>) -> PluginRegistry<()> {
+        let mut registry = PluginRegistry::new();
+        for plugin in plugins {
+            registry
+                .register(Arc::new(plugin))
+                .expect("test plugin registers");
+        }
+        registry
+    }
+
+    #[test]
+    fn content_defs_aggregates_declared_types_and_taxonomies() {
+        let registry = registry(vec![
+            TestPlugin::new("academy")
+                .with_post_type(PostTypeDef::new("tutorial").unwrap())
+                .with_taxonomy(TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap()),
+        ]);
+
+        let defs = registry.content_defs().unwrap();
+
+        assert_eq!(
+            defs,
+            ContentDefs {
+                post_types: vec![PostTypeDef::new("tutorial").unwrap()],
+                taxonomies: vec![TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap()],
+            }
+        );
+    }
+
+    #[test]
+    fn content_defs_rejects_post_type_declared_by_two_plugins() {
+        let registry = registry(vec![
+            TestPlugin::new("alpha").with_post_type(PostTypeDef::new("podcast").unwrap()),
+            TestPlugin::new("beta").with_post_type(PostTypeDef::new("podcast").unwrap()),
+        ]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::DuplicatePostType {
+                name: "podcast".to_owned(),
+                owners: vec!["alpha".to_owned(), "beta".to_owned()],
+            })
+        );
+    }
+
+    #[test]
+    fn content_defs_rejects_post_type_named_like_a_builtin() {
+        let registry = registry(vec![
+            TestPlugin::new("alpha").with_post_type(PostTypeDef::new("page").unwrap()),
+        ]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::ConflictsWithBuiltin {
+                name: "page".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn content_defs_rejects_taxonomy_over_unknown_post_type() {
+        let registry =
+            registry(vec![TestPlugin::new("alpha").with_taxonomy(
+                TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap(),
+            )]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidTaxonomy(
+                TaxonomyDefError::UnknownObjectType {
+                    post_type: "tutorial".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_post_type_name() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.name = "Mal Nombre".to_owned();
+        let registry = registry(vec![TestPlugin::new("alpha").with_post_type(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidPostType(
+                PostTypeDefError::InvalidName {
+                    name: "Mal Nombre".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_post_type_rest_base() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.rest_base = Some("tutorials/v2".to_owned());
+        let registry = registry(vec![TestPlugin::new("alpha").with_post_type(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidPostType(
+                PostTypeDefError::InvalidRestBase {
+                    base: "tutorials/v2".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_revalidates_struct_literal_taxonomy_name() {
+        let mut def = TaxonomyDef::new("tema", vec!["post".to_owned()]).unwrap();
+        def.name = "Mal Nombre".to_owned();
+        let registry = registry(vec![TestPlugin::new("alpha").with_taxonomy(def)]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::InvalidTaxonomy(
+                TaxonomyDefError::InvalidName {
+                    name: "Mal Nombre".to_owned(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn content_defs_accepts_taxonomy_over_builtin_post_type() {
+        let registry =
+            registry(vec![TestPlugin::new("alpha").with_taxonomy(
+                TaxonomyDef::new("tema", vec!["post".to_owned()]).unwrap(),
+            )]);
+
+        let defs = registry.content_defs().unwrap();
+
+        assert_eq!(defs.taxonomies.len(), 1);
+        assert_eq!(defs.taxonomies[0].name, "tema");
+    }
+
+    #[test]
+    fn content_defs_rejects_duplicate_taxonomy() {
+        let registry = registry(vec![
+            TestPlugin::new("alpha")
+                .with_taxonomy(TaxonomyDef::new("tema", vec!["post".to_owned()]).unwrap()),
+            TestPlugin::new("beta")
+                .with_taxonomy(TaxonomyDef::new("tema", vec!["post".to_owned()]).unwrap()),
+        ]);
+
+        assert_eq!(
+            registry.content_defs(),
+            Err(ContentDefsError::DuplicateTaxonomy {
+                name: "tema".to_owned(),
+                owners: vec!["alpha".to_owned(), "beta".to_owned()],
+            })
+        );
+    }
+
+    #[test]
+    fn content_defs_of_empty_registry_is_empty() {
+        let registry: PluginRegistry<()> = PluginRegistry::new();
+
+        assert_eq!(registry.content_defs(), Ok(ContentDefs::default()));
+    }
+
+    #[test]
+    fn post_type_def_error_is_reported_through_content_defs_error() {
+        let err = ContentDefsError::InvalidPostType(PostTypeDefError::EmptyName);
+
+        assert_eq!(
+            err.to_string(),
+            "invalid post type definition: post type name must not be empty"
+        );
     }
 }

@@ -27,6 +27,8 @@ pub mod post_api;
 pub mod post_attachments;
 #[path = "post/cache.rs"]
 pub mod post_cache;
+#[path = "post/defs.rs"]
+pub mod post_defs;
 #[path = "post/read.rs"]
 pub mod post_read;
 #[path = "post/type_api.rs"]

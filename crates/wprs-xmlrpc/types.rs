@@ -6,7 +6,9 @@ use super::ixr_server::{CallOutcome, IxrError, key, text};
 use super::server::{WpXmlrpcServer, extract_credentials};
 use wprs_auth::capabilities::current_user_can;
 use wprs_hooks::{apply_filters, do_action};
-use wprs_model::registry::{POST_TYPES, TAXONOMIES, object_taxonomies, post_type, taxonomy};
+use wprs_model::registry::{
+    all_post_types, all_taxonomies, object_taxonomies, post_type, taxonomy,
+};
 use wprs_php::functions_php::wp_filter_object_list;
 use wprs_php::{Key, PhpArray, Value};
 use wprs_runtime::Ctx;
@@ -514,7 +516,7 @@ pub fn wp_get_post_types(
 
     let mut all_rows = PhpArray::new();
     let mut objects = Vec::new();
-    for pt in POST_TYPES {
+    for pt in all_post_types() {
         let obj = match wprs_rest::post_type_object(ctx, pt.name) {
             Ok(Some(o)) => o,
             Ok(None) => continue,
@@ -753,7 +755,7 @@ pub fn wp_get_taxonomies(
 
     let mut all_rows = PhpArray::new();
     let mut objects = Vec::new();
-    for tax in TAXONOMIES {
+    for tax in all_taxonomies() {
         let obj = match wprs_rest::taxonomy_object(ctx, tax.name) {
             Ok(Some(o)) => o,
             Ok(None) => continue,
