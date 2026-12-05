@@ -563,31 +563,15 @@ fn dynamic_post_type(singular: String, plural: String, map_meta_cap: bool) -> Po
     }
 }
 
-/// Registers the capability maps of dynamic content types, once per process.
-/// `types` holds `(name, singular, plural)`: the post type key as registered,
-/// and the `capability_type` bases. The overlay is indexed under both `name`
-/// and `singular`, because `map_meta_cap` looks it up by post type name while
-/// `capability_type` only names the bases. Strings are leaked once at install
-/// to keep [`PostTypeCaps`] `'static`.
-///
-/// Compatibility wrapper over [`install_capability_map_with_flags`] that turns
-/// `map_meta_cap` on for every type.
-pub fn install_capability_map(
-    types: &[(String, String, String)],
-) -> Result<(), CapabilityInstallError> {
-    let types: Vec<(String, String, String, bool)> = types
-        .iter()
-        .map(|(name, singular, plural)| (name.clone(), singular.clone(), plural.clone(), true))
-        .collect();
-    install_capability_map_with_flags(&types)
-}
-
 /// Registers the capability maps of dynamic content types, once per process,
 /// honouring each definition's `map_meta_cap`.
 ///
 /// `types` holds `(name, singular, plural, map_meta_cap)`: the post type key
 /// as registered, the `capability_type` bases, and whether generic
-/// capabilities map to their meta capabilities.
+/// capabilities map to their meta capabilities. The overlay is indexed under
+/// both `name` and `singular`, because `map_meta_cap` looks it up by post type
+/// name while `capability_type` only names the bases. Strings are leaked once
+/// at install to keep [`PostTypeCaps`] `'static`.
 pub fn install_capability_map_with_flags(
     types: &[(String, String, String, bool)],
 ) -> Result<(), CapabilityInstallError> {
@@ -2092,10 +2076,11 @@ mod tests {
         assert!(post_type(b"tutorial").is_none());
 
         assert_eq!(
-            install_capability_map(&[(
+            install_capability_map_with_flags(&[(
                 "page".to_string(),
                 "page".to_string(),
-                "pages".to_string()
+                "pages".to_string(),
+                true
             )]),
             Err(CapabilityInstallError::ConflictsWithBuiltin {
                 name: "page".to_string()
@@ -2144,10 +2129,11 @@ mod tests {
         }
 
         assert_eq!(
-            install_capability_map(&[(
+            install_capability_map_with_flags(&[(
                 "otro".to_string(),
                 "otro".to_string(),
-                "otros".to_string()
+                "otros".to_string(),
+                true
             )]),
             Err(CapabilityInstallError::AlreadyInstalled)
         );

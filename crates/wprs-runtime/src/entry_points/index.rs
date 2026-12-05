@@ -691,7 +691,7 @@ pub(crate) fn serve(
     // the request continues.
     if let Some((location, status)) = wprs_theme::ThemeContext::take_pending_redirect(ctx)
         && let Some(response) =
-            wprs_theme::canonical::redirect_response_with_status(ctx, None, &location, status)
+            wprs_theme::redirect_response_with_status(ctx, None, &location, status)
                 .map_err(|error| error.to_string())?
     {
         return Ok(Some(response));

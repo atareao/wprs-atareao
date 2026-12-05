@@ -374,7 +374,13 @@ impl Rewrite {
             for def in wprs_model::registry::all_post_type_defs() {
                 let base = def.rewrite_slug.as_deref().unwrap_or(&def.name);
                 let tag = format!("%{}%", def.name);
-                rw.add_tag(&tag, "([^/]+)", &format!("{}=", def.name));
+                // add_rewrite_tag( "%type%", ..., $query_var ? "$query_var=" :
+                // "post_type=$type&name=" ).
+                let query = match &def.query_var {
+                    Some(var) => format!("{var}="),
+                    None => format!("post_type={}&name=", def.name),
+                };
+                rw.add_tag(&tag, "([^/]+)", &query);
                 rw.add_permastruct(
                     &def.name,
                     &format!("{base}/{tag}"),
@@ -867,19 +873,22 @@ impl Rewrite {
                 .unwrap_or(&def.name);
             let name = &def.name;
             rules.set(
-                format!("{archive_base}/?$"),
+                format!("{}{archive_base}/?$", self.root),
                 format!("{}?post_type={name}", self.index),
             );
             rules.set(
-                format!("{archive_base}/page/?([0-9]{{1,}})/?$"),
+                format!("{}{archive_base}/page/?([0-9]{{1,}})/?$", self.root),
                 format!("{}?post_type={name}&paged=$matches[1]", self.index),
             );
             rules.set(
-                format!("{archive_base}/feed/(feed|rdf|rss|rss2|atom)/?$"),
+                format!(
+                    "{}{archive_base}/feed/(feed|rdf|rss|rss2|atom)/?$",
+                    self.root
+                ),
                 format!("{}?post_type={name}&feed=$matches[1]", self.index),
             );
             rules.set(
-                format!("{archive_base}/(feed|rdf|rss|rss2|atom)/?$"),
+                format!("{}{archive_base}/(feed|rdf|rss|rss2|atom)/?$", self.root),
                 format!("{}?post_type={name}&feed=$matches[1]", self.index),
             );
         }
@@ -906,7 +915,8 @@ impl Rewrite {
             return Ok(Rules::default());
         }
         let index = self.index;
-        // $extra_rules_top (plugin rules) are checked before every core rule.
+        // `$extra_rules_top` (plugin rules, followed by CPT archive rules
+        // injected below) is checked before every core rule.
         let mut rules = Rules(self.plugin_rules_top.clone());
         let mut top = Rules::default();
         let add = |r: &mut Rules, k: String, v: String| r.set(k, v);
@@ -1060,15 +1070,17 @@ impl Rewrite {
             }
             top.merge(r);
         }
-        rules.merge(top);
-        // Dynamic post type archives: after the built-in permastructs and
-        // before the page rules. An existing key (plugin `extra_rules_top`)
+        // Dynamic post type archives are registered with
+        // `add_rewrite_rule(..., 'top')`, so they join `$extra_rules_top`
+        // right after the plugin rules and before the core permastructs
+        // (single rules included). An existing key (plugin `extra_rules_top`)
         // keeps its value.
         for (key, value) in self.custom_post_type_archive_rules().0 {
             if !rules.0.iter().any(|(existing, _)| existing == &key) {
                 rules.0.push((key, value));
             }
         }
+        rules.merge(top);
         for part in [
             robots,
             favicon,
@@ -1540,6 +1552,92 @@ mod tests {
 
         // The cached base stays untouched.
         assert!(!base.rewrite_code().iter().any(|c| c == "%video_time%"));
+    }
+
+    /// `install_content` is process-global, so the post type needed by the
+    /// precedence test is installed exactly once for the whole unit-test
+    /// binary. Its name is unique to this test so the rule sets built by the
+    /// other tests keep their own expectations intact.
+    static INSTALL_LECCION: std::sync::Once = std::sync::Once::new();
+
+    fn install_leccion_post_type() {
+        INSTALL_LECCION.call_once(|| {
+            use wprs_model::post_defs::{ContentDefs, PostTypeDef};
+
+            let mut leccion = PostTypeDef::new("leccion").expect("valid post type");
+            leccion.public = true;
+            leccion.publicly_queryable = true;
+            leccion.has_archive = true;
+            leccion.rewrite_slug = Some("leccion".to_owned());
+            leccion.archive_slug = Some("lecciones".to_owned());
+            let defs = ContentDefs {
+                post_types: vec![leccion],
+                taxonomies: Vec::new(),
+            };
+            assert_eq!(wprs_model::registry::install_content(&defs), Ok(()));
+        });
+    }
+
+    #[test]
+    fn plugin_top_rule_precedes_cpt_archive_and_single_rules() {
+        install_leccion_post_type();
+
+        let mut rw = Rewrite::new("/%postname%/", "", "", 0, true);
+        // A plugin rule matching the same public URL as the CPT archive but
+        // with a different query. `$extra_rules_top` is checked before every
+        // core rule, so it must shadow both the archive and the single rule.
+        rw.plugin_rules_top
+            .push(("^lecciones/?$".into(), "index.php?plugin_top=1".into()));
+
+        let rules = rw.rewrite_rules();
+        let entries: Vec<(&str, &str)> = rules
+            .0
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let find_key = |key: &str| entries.iter().position(|(k, _)| *k == key);
+        let find_value = |value: &str| entries.iter().position(|(_, v)| *v == value);
+
+        let plugin_top = find_key("^lecciones/?$").expect("plugin top rule present");
+        let archive = find_key("lecciones/?$").expect("CPT archive rule present");
+        let single = find_value("index.php?post_type=leccion&name=$matches[1]")
+            .expect("CPT single permastruct rule present");
+
+        // (a) The plugin rule precedes both dynamic rules for the same URL.
+        assert_eq!(
+            plugin_top, 0,
+            "extra_rules_top is checked before every core rule"
+        );
+        assert!(
+            plugin_top < archive,
+            "plugin top rule precedes the CPT archive rule: {entries:?}"
+        );
+        assert!(
+            plugin_top < single,
+            "plugin top rule precedes the CPT single rule: {entries:?}"
+        );
+
+        // (c) Without plugin rules the dynamic rules are still generated.
+        let plain = Rewrite::new("/%postname%/", "", "", 0, true).rewrite_rules();
+        let has = |key: &str, value: &str| plain.0.iter().any(|(k, v)| k == key && v == value);
+        assert!(
+            has("lecciones/?$", "index.php?post_type=leccion"),
+            "CPT archive rule is generated without plugin rules"
+        );
+        assert!(
+            has(
+                "leccion/([^/]+)/?$",
+                "index.php?post_type=leccion&name=$matches[1]"
+            ),
+            "CPT single permastruct rule is generated without plugin rules"
+        );
+
+        // (b) The plugin_top < archive < single order holds.
+        assert!(
+            archive < single,
+            "CPT archive rule must precede the single permastruct rule, \
+             got plugin_top={plugin_top} archive={archive} single={single}"
+        );
     }
 
     #[test]

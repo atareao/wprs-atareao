@@ -270,6 +270,11 @@ fn custom_post_type_link<C: FeedContext>(
     let Some(def) = wprs_model::registry::post_type_def(&post_type) else {
         return Ok(None);
     };
+    // WordPress registers no permastruct for a post type with
+    // `query_var => false`; its links fall back to the query-string form.
+    if def.query_var.is_none() {
+        return Ok(None);
+    }
     let rw = rewrite(ctx)?;
     let Some(template) = rw.extra_permastruct(&def.name) else {
         return Ok(None);
@@ -308,7 +313,28 @@ fn get_post_link_leavename<C: FeedContext>(
         return filter_lazy(ctx, "post_type_link", link, || {
             [
                 crate::content::post_value(post),
+                Value::Bool(leavename),
                 Value::Bool(false),
+            ]
+        });
+    }
+    // A CPT registered with `query_var => false` uses the query-string form
+    // even when pretty permalinks are enabled (WordPress get_post_permalink).
+    if !force_plain
+        && wprs_model::registry::post_type_def(&s(post, "post_type"))
+            .is_some_and(|def| def.query_var.is_none())
+    {
+        let post_type = s(post, "post_type");
+        let query = format!(
+            "?post_type={}&p={}",
+            String::from_utf8_lossy(&post_type),
+            id
+        );
+        let link = home(ctx, query.as_bytes())?;
+        return filter_lazy(ctx, "post_type_link", link, || {
+            [
+                crate::content::post_value(post),
+                Value::Bool(leavename),
                 Value::Bool(false),
             ]
         });
@@ -1146,8 +1172,9 @@ pub fn get_tag_feed_link<C: FeedContext>(
     }
 }
 
-/// get_post_type_archive_link( $post_type ). The registry holds only the
-/// built-in types, of which only `post` has an archive.
+/// get_post_type_archive_link( $post_type ). Built-in types and plugin types
+/// share the archive base (`archive_slug`, else `rewrite_slug`, else `name`);
+/// the PATHINFO `root` (`index.php/`) is part of the pretty path.
 pub fn get_post_type_archive_link<C: FeedContext>(
     ctx: &mut C,
     post_type: &str,
@@ -1188,7 +1215,8 @@ pub fn get_post_type_archive_link<C: FeedContext>(
     };
     let rw = rewrite(ctx)?;
     let link = if rw.using_permalinks() {
-        let path = user_trailingslashit(ctx, archive_base.into_bytes(), "post_type_archive")?;
+        let path = format!("{}{archive_base}", rw.root);
+        let path = user_trailingslashit(ctx, path.into_bytes(), "post_type_archive")?;
         home(ctx, &path)?
     } else {
         home(ctx, format!("?post_type={post_type}").as_bytes())?
@@ -1203,6 +1231,9 @@ pub fn get_post_type_archive_link<C: FeedContext>(
 }
 
 /// get_post_type_archive_feed_link( $post_type, $feed ) for a non-empty `feed`.
+///
+/// With pretty permalinks and an archive, the feed lives at
+/// `{archive}/{feed}/`; otherwise it keeps the `?feed=` query string.
 pub fn get_post_type_archive_feed_link<C: FeedContext>(
     ctx: &mut C,
     post_type: &str,
@@ -1211,13 +1242,20 @@ pub fn get_post_type_archive_feed_link<C: FeedContext>(
     let Some(link) = get_post_type_archive_link(ctx, post_type)? else {
         return Ok(None);
     };
-    // Built-in types register no rewrite array, so the query-string form applies.
-    let link = wprs_formatting::query_arg::add_query_arg(
-        ctx,
-        &[(b"feed".to_vec(), text(feed.as_bytes()))],
-        &link,
-    )
-    .map_err(|error| FeedError::Unsupported(error.to_string()))?;
+    let rw = rewrite(ctx)?;
+    let has_archive = wprs_model::registry::post_type(post_type.as_bytes())
+        .is_some_and(|object| object.has_archive);
+    let link = if rw.using_permalinks() && has_archive {
+        let tail = user_trailingslashit(ctx, feed.as_bytes().to_vec(), "feed")?;
+        [trailingslashit(link).as_slice(), &tail].concat()
+    } else {
+        wprs_formatting::query_arg::add_query_arg(
+            ctx,
+            &[(b"feed".to_vec(), text(feed.as_bytes()))],
+            &link,
+        )
+        .map_err(|error| FeedError::Unsupported(error.to_string()))?
+    };
     filter(
         ctx,
         "post_type_archive_feed_link",

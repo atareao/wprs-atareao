@@ -28,6 +28,23 @@ pub struct PostType {
     pub builtin: bool,
 }
 
+/// Archive bases owned by WordPress core. A plugin archive must not reuse one,
+/// or it shadows the built-in rewrite (categories, tags, author, search, feeds,
+/// pagination, oEmbed, REST and the admin/includes paths).
+pub const RESERVED_ARCHIVE_BASES: &[&str] = &[
+    "category",
+    "tag",
+    "author",
+    "search",
+    "feed",
+    "page",
+    "embed",
+    "wp-json",
+    "wp-admin",
+    "wp-content",
+    "wp-includes",
+];
+
 const fn hidden(name: &'static str, query_var: Option<&'static str>) -> PostType {
     PostType {
         name,
@@ -113,6 +130,14 @@ pub enum ContentInstallError {
         /// The duplicated archive base.
         slug: String,
     },
+    /// A post type definition fails its own `validate` (bad name, REST base,
+    /// rewrite slug or archive slug). Reported before the registry is mutated.
+    InvalidDefinition {
+        /// Post type key of the offending definition.
+        name: String,
+        /// Human-readable reason, from [`post_defs::PostTypeDefError`].
+        reason: String,
+    },
 }
 
 impl fmt::Display for ContentInstallError {
@@ -134,6 +159,9 @@ impl fmt::Display for ContentInstallError {
             }
             Self::DuplicateArchiveSlug { slug } => {
                 write!(f, "archive slug {slug:?} is already in use")
+            }
+            Self::InvalidDefinition { name, reason } => {
+                write!(f, "invalid post type {name:?}: {reason}")
             }
         }
     }
@@ -171,9 +199,18 @@ fn archive_base(def: &post_defs::PostTypeDef) -> String {
 /// Installs the post types and taxonomies contributed by plugins. Called once
 /// at boot; later calls fail with [`ContentInstallError::AlreadyInstalled`].
 ///
-/// Validation (builtin conflicts, archive bases, then duplicates) runs before
-/// the already-installed check, so a bad batch is still reported after boot.
+/// Every check runs before the registry is mutated, so a rejected batch leaves
+/// it untouched (atomic install). The order is: per-definition validation,
+/// builtin conflicts, duplicate names, then archive bases. Duplicate names are
+/// reported before archive clashes so the root cause is not masked.
 pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInstallError> {
+    for def in &defs.post_types {
+        def.validate()
+            .map_err(|error| ContentInstallError::InvalidDefinition {
+                name: def.name.clone(),
+                reason: error.to_string(),
+            })?;
+    }
     for def in &defs.post_types {
         if POST_TYPES.iter().any(|t| t.name == def.name.as_str()) {
             return Err(ContentInstallError::ConflictsWithBuiltin {
@@ -187,24 +224,6 @@ pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInsta
                 name: def.name.clone(),
             });
         }
-    }
-    // A CPT's archive lives at `archive_base` and only exists with
-    // `has_archive`; two types cannot share it, nor shadow a built-in name.
-    let mut archive_bases: Vec<String> = Vec::new();
-    for def in &defs.post_types {
-        if def.archive_slug.is_some() && !def.has_archive {
-            return Err(ContentInstallError::ArchiveSlugWithoutArchive {
-                name: def.name.clone(),
-            });
-        }
-        if !def.has_archive {
-            continue;
-        }
-        let base = archive_base(def);
-        if POST_TYPES.iter().any(|t| t.name == base) || archive_bases.contains(&base) {
-            return Err(ContentInstallError::DuplicateArchiveSlug { slug: base });
-        }
-        archive_bases.push(base);
     }
     for (index, def) in defs.post_types.iter().enumerate() {
         if defs.post_types[..index]
@@ -225,6 +244,28 @@ pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInsta
                 name: def.name.clone(),
             });
         }
+    }
+    // A CPT's archive lives at `archive_base` and only exists with
+    // `has_archive`; two types cannot share it, nor shadow a built-in name or a
+    // reserved core base.
+    let mut archive_bases: Vec<String> = Vec::new();
+    for def in &defs.post_types {
+        if def.archive_slug.is_some() && !def.has_archive {
+            return Err(ContentInstallError::ArchiveSlugWithoutArchive {
+                name: def.name.clone(),
+            });
+        }
+        if !def.has_archive {
+            continue;
+        }
+        let base = archive_base(def);
+        if RESERVED_ARCHIVE_BASES.contains(&base.as_str())
+            || POST_TYPES.iter().any(|t| t.name == base)
+            || archive_bases.contains(&base)
+        {
+            return Err(ContentInstallError::DuplicateArchiveSlug { slug: base });
+        }
+        archive_bases.push(base);
     }
     if EXTRA.get().is_some() {
         return Err(ContentInstallError::AlreadyInstalled);

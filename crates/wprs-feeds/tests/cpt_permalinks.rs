@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Once};
 
 use wprs_cache::ObjectCache;
-use wprs_feeds::permalinks::{get_permalink, get_post_permalink, get_post_type_archive_link};
+use wprs_feeds::permalinks::{
+    get_permalink, get_permalink_leavename, get_post_permalink, get_post_type_archive_feed_link,
+    get_post_type_archive_link,
+};
 use wprs_feeds::{FeedContext, FeedState};
 use wprs_formatting::entities::EntityTables;
 use wprs_hooks::{Callback, HookContext, Hooks};
@@ -220,13 +223,21 @@ fn install_defs() {
         tutorial.has_archive = true;
         tutorial.rewrite_slug = Some("tutorial".to_owned());
         tutorial.archive_slug = Some("tutoriales".to_owned());
+        tutorial.query_var = Some("tutorial".to_owned());
 
         let mut capitulo = PostTypeDef::new("capitulo").expect("valid post type");
         capitulo.has_archive = false;
         capitulo.rewrite_slug = Some("tutorial/%tutorial_slug%".to_owned());
+        capitulo.query_var = Some("capitulo".to_owned());
+
+        // A CPT registered with `query_var => false`: no permastruct, so the
+        // query-string form is used even with pretty permalinks enabled.
+        let mut notas = PostTypeDef::new("notas").expect("valid post type");
+        notas.has_archive = false;
+        notas.rewrite_slug = Some("notas".to_owned());
 
         let defs = ContentDefs {
-            post_types: vec![tutorial, capitulo],
+            post_types: vec![tutorial, capitulo, notas],
             taxonomies: Vec::new(),
         };
         assert_eq!(registry::install_content(&defs), Ok(()));
@@ -321,12 +332,88 @@ fn plain_permalinks_fall_back_to_query_strings() {
     let mut ctx = MockFeedCtx::new("http://example.test", None);
     let post = post_row(1, "tutorial", "linux-basico");
 
+    // Without pretty permalinks WordPress uses the type's `query_var`.
     assert_eq!(
         get_post_permalink(&mut ctx, &post).unwrap(),
-        b"http://example.test/?post_type=tutorial&p=1"
+        b"http://example.test/?tutorial=linux-basico"
     );
     assert_eq!(
         get_post_type_archive_link(&mut ctx, "tutorial").unwrap(),
         Some(b"http://example.test/?post_type=tutorial".to_vec())
+    );
+}
+
+#[test]
+fn pathinfo_permalinks_prefix_the_root_in_archive_and_single_links() {
+    install_defs();
+    let mut ctx = MockFeedCtx::new("http://example.test", Some("/index.php/%postname%/"));
+    let post = post_row(1, "tutorial", "linux-basico");
+
+    assert_eq!(
+        get_post_type_archive_link(&mut ctx, "tutorial").unwrap(),
+        Some(b"http://example.test/index.php/tutoriales/".to_vec())
+    );
+    assert_eq!(
+        get_post_permalink(&mut ctx, &post).unwrap(),
+        b"http://example.test/index.php/tutorial/linux-basico/"
+    );
+}
+
+#[test]
+fn archive_feed_link_uses_the_pretty_form_with_permalinks() {
+    install_defs();
+    let mut ctx = MockFeedCtx::new("http://example.test", Some("/%postname%/"));
+    assert_eq!(
+        get_post_type_archive_feed_link(&mut ctx, "tutorial", "rss2").unwrap(),
+        Some(b"http://example.test/tutoriales/rss2/".to_vec())
+    );
+
+    let mut ctx = MockFeedCtx::new("http://example.test", None);
+    assert_eq!(
+        get_post_type_archive_feed_link(&mut ctx, "tutorial", "rss2").unwrap(),
+        Some(b"http://example.test/?post_type=tutorial&feed=rss2".to_vec())
+    );
+}
+
+#[test]
+fn post_type_link_receives_the_real_leavename() {
+    install_defs();
+    let mut ctx = MockFeedCtx::new("http://example.test", Some("/%postname%/"));
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::clone(&seen);
+    ctx.hooks.add(
+        "post_type_link",
+        "test",
+        10,
+        Callback {
+            accepted_args: 3,
+            function: Arc::new(move |_ctx: &mut MockFeedCtx, args: &[Value]| {
+                // apply_filters passes the value first: [url, post, leavename, sample].
+                *recorder.lock().expect("recorder") = args.get(2).cloned();
+                args.first().cloned().unwrap_or(Value::Null)
+            }),
+        },
+    );
+    let post = post_row(3, "tutorial", "linux-basico");
+
+    // `leavename = true` leaves the type tag unreplaced for the filter.
+    assert_eq!(
+        get_permalink_leavename(&mut ctx, &post, true).unwrap(),
+        b"http://example.test/tutorial/%tutorial%/"
+    );
+    assert_eq!(*seen.lock().expect("seen"), Some(Value::Bool(true)));
+}
+
+#[test]
+fn post_type_without_query_var_uses_the_query_string_form() {
+    // M9: WordPress falls back to the query string for a CPT registered with
+    // `query_var => false`, even when pretty permalinks are enabled.
+    install_defs();
+    let mut ctx = MockFeedCtx::new("http://example.test", Some("/%postname%/"));
+    let post = post_row(10, "notas", "nota-uno");
+
+    assert_eq!(
+        get_post_permalink(&mut ctx, &post).unwrap(),
+        b"http://example.test/?post_type=notas&p=10"
     );
 }

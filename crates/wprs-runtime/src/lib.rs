@@ -2424,54 +2424,25 @@ impl wprs_sdk::PluginHost for Ctx {
         &mut self,
         query: &wprs_sdk::HostPostQuery,
     ) -> Vec<wprs_sdk::HostPostSummary> {
-        let key = |name: &str| wprs_php::Key::from_bytes(name.as_bytes().to_vec());
-        let mut vars = wprs_php::PhpArray::new();
-        vars.insert(
-            key("post_type"),
-            wprs_php::Value::String(query.post_type.as_bytes().to_vec()),
-        );
-        if let Some(slug) = &query.slug {
-            vars.insert(
-                key("name"),
-                wprs_php::Value::String(slug.as_bytes().to_vec()),
-            );
+        if query.post_type.is_empty() {
+            return Vec::new();
         }
-        if let Some(meta_key) = &query.meta_key {
-            vars.insert(
-                key("meta_key"),
-                wprs_php::Value::String(meta_key.as_bytes().to_vec()),
-            );
-        }
-        if let Some(meta_value) = &query.meta_value {
-            vars.insert(
-                key("meta_value"),
-                wprs_php::Value::String(meta_value.as_bytes().to_vec()),
-            );
-        }
-        if let Some(post_parent) = query.post_parent {
-            vars.insert(key("post_parent"), wprs_php::Value::Int(post_parent));
-        }
-        let limit = i64::try_from(query.limit.max(1)).unwrap_or(i64::MAX);
-        vars.insert(key("posts_per_page"), wprs_php::Value::Int(limit));
-        vars.insert(
-            key("post_status"),
-            wprs_php::Value::String(b"publish".to_vec()),
-        );
-        vars.insert(
-            key("orderby"),
-            wprs_php::Value::String(b"menu_order ID".to_vec()),
-        );
-        vars.insert(key("order"), wprs_php::Value::String(b"ASC".to_vec()));
+        let vars = host_query_args(query);
         let mut posts = wprs_query::wp_query::WpQuery::default();
-        if posts.query(self, vars).is_err() {
+        if let Err(error) = posts.query(self, vars) {
+            tracing::debug!(%error, "host_query_posts: WP_Query failed");
             return Vec::new();
         }
         let mut out = Vec::with_capacity(posts.posts.len());
         for post in &posts.posts {
             let id = wprs_query::wp_query::post_id(post);
-            let url = wprs_feeds::permalinks::get_post_permalink(self, post)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
+            let url = match wprs_feeds::permalinks::get_post_permalink(self, post) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) => {
+                    tracing::debug!(%error, post_id = id, "host_query_posts: permalink failed");
+                    String::new()
+                }
+            };
             out.push(wprs_sdk::HostPostSummary {
                 id,
                 title: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_title"))
@@ -2510,6 +2481,50 @@ impl wprs_sdk::PluginHost for Ctx {
         };
         vec![theme_root.join("wprs-cf-json"), theme_root.join("acf-json")]
     }
+}
+
+/// Map a plugin's [`wprs_sdk::HostPostQuery`] to the `WP_Query` vars used by
+/// [`Ctx::host_query_posts`]. Pure: no request state, so it is unit-testable.
+fn host_query_args(query: &wprs_sdk::HostPostQuery) -> wprs_php::PhpArray {
+    let key = |name: &str| wprs_php::Key::from_bytes(name.as_bytes().to_vec());
+    let mut vars = wprs_php::PhpArray::new();
+    vars.insert(
+        key("post_type"),
+        wprs_php::Value::String(query.post_type.as_bytes().to_vec()),
+    );
+    if let Some(slug) = &query.slug {
+        vars.insert(
+            key("name"),
+            wprs_php::Value::String(slug.as_bytes().to_vec()),
+        );
+    }
+    if let Some(meta_key) = &query.meta_key {
+        vars.insert(
+            key("meta_key"),
+            wprs_php::Value::String(meta_key.as_bytes().to_vec()),
+        );
+    }
+    if let Some(meta_value) = &query.meta_value {
+        vars.insert(
+            key("meta_value"),
+            wprs_php::Value::String(meta_value.as_bytes().to_vec()),
+        );
+    }
+    if let Some(post_parent) = query.post_parent {
+        vars.insert(key("post_parent"), wprs_php::Value::Int(post_parent));
+    }
+    let limit = i64::try_from(query.limit.max(1)).unwrap_or(i64::MAX);
+    vars.insert(key("posts_per_page"), wprs_php::Value::Int(limit));
+    vars.insert(
+        key("post_status"),
+        wprs_php::Value::String(b"publish".to_vec()),
+    );
+    vars.insert(
+        key("orderby"),
+        wprs_php::Value::String(b"menu_order ID".to_vec()),
+    );
+    vars.insert(key("order"), wprs_php::Value::String(b"ASC".to_vec()));
+    vars
 }
 
 /// Extract active plugin files from `active_sitewide_plugins` (in multisite)
@@ -4113,5 +4128,48 @@ mod tests {
         crate::queue_pending_redirect(&mut pending, "/first/", 301);
         crate::queue_pending_redirect(&mut pending, "/second/", 302);
         assert_eq!(pending, Some((b"/first/".to_vec(), 301)));
+    }
+
+    #[test]
+    fn host_query_args_maps_the_filter_to_wp_query_vars() {
+        use wprs_php::Value;
+        use wprs_sdk::HostPostQuery;
+
+        let query = HostPostQuery {
+            post_type: "tutorial".into(),
+            slug: Some("linux-basico".into()),
+            meta_key: Some("_wp_page_template".into()),
+            meta_value: Some("default".into()),
+            post_parent: Some(7),
+            // `0` means one post.
+            limit: 0,
+        };
+        let args = crate::host_query_args(&query);
+        let get = |name: &str| args.get_bytes(name.as_bytes()).cloned();
+
+        assert_eq!(get("post_type"), Some(Value::String(b"tutorial".to_vec())));
+        assert_eq!(get("name"), Some(Value::String(b"linux-basico".to_vec())));
+        assert_eq!(
+            get("meta_key"),
+            Some(Value::String(b"_wp_page_template".to_vec()))
+        );
+        assert_eq!(get("meta_value"), Some(Value::String(b"default".to_vec())));
+        assert_eq!(get("post_parent"), Some(Value::Int(7)));
+        assert_eq!(get("posts_per_page"), Some(Value::Int(1)));
+        assert_eq!(get("post_status"), Some(Value::String(b"publish".to_vec())));
+        assert_eq!(
+            get("orderby"),
+            Some(Value::String(b"menu_order ID".to_vec()))
+        );
+        assert_eq!(get("order"), Some(Value::String(b"ASC".to_vec())));
+
+        // Unset optional fields are omitted; the limit still defaults to one.
+        let minimal = crate::host_query_args(&HostPostQuery {
+            post_type: "post".into(),
+            ..HostPostQuery::default()
+        });
+        assert!(minimal.get_bytes(b"name").is_none());
+        assert!(minimal.get_bytes(b"meta_key").is_none());
+        assert_eq!(minimal.get_bytes(b"posts_per_page"), Some(&Value::Int(1)));
     }
 }

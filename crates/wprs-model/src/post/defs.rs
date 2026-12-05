@@ -106,6 +106,12 @@ impl PostTypeDef {
         if let Some(base) = &self.rest_base {
             validate_rest_base(base)?;
         }
+        if let Some(slug) = &self.rewrite_slug {
+            validate_rewrite_slug(slug)?;
+        }
+        if let Some(slug) = &self.archive_slug {
+            validate_archive_slug(slug)?;
+        }
         Ok(())
     }
 
@@ -145,6 +151,16 @@ pub enum PostTypeDefError {
         /// The rejected REST base.
         base: String,
     },
+    /// The rewrite slug is empty, contains whitespace, or has unbalanced `%`.
+    InvalidRewriteSlug {
+        /// The rejected rewrite slug.
+        slug: String,
+    },
+    /// The archive slug is empty, contains whitespace, or contains `%`.
+    InvalidArchiveSlug {
+        /// The rejected archive slug.
+        slug: String,
+    },
 }
 
 impl fmt::Display for PostTypeDefError {
@@ -160,6 +176,14 @@ impl fmt::Display for PostTypeDefError {
                 "post type name {name:?} must contain only [a-z0-9_-] characters"
             ),
             Self::InvalidRestBase { base } => write!(f, "invalid REST base: {base:?}"),
+            Self::InvalidRewriteSlug { slug } => write!(
+                f,
+                "invalid rewrite slug {slug:?}: it must be non-empty, contain no whitespace, and pair every '%' as a '%tag%' placeholder"
+            ),
+            Self::InvalidArchiveSlug { slug } => write!(
+                f,
+                "invalid archive slug {slug:?}: it must be non-empty, contain no whitespace, and no '%'"
+            ),
         }
     }
 }
@@ -358,6 +382,51 @@ fn validate_rest_base(base: &str) -> Result<(), PostTypeDefError> {
     })
 }
 
+/// A rewrite slug (permalink base) may embed `%tag%` placeholders, as in
+/// `tutorial/%tutorial_slug%`. It must be non-empty, contain no whitespace, and
+/// pair every `%` around a non-empty tag name; a stray or unbalanced `%` would
+/// be emitted into the rewrite rule verbatim.
+fn is_valid_rewrite_slug(slug: &str) -> bool {
+    if slug.is_empty() || slug.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let mut rest = slug;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            return false;
+        };
+        if end == 0 {
+            return false;
+        }
+        rest = &after[end + 1..];
+    }
+    true
+}
+
+/// An archive slug is a literal path base, so it accepts no `%`.
+fn is_valid_archive_slug(slug: &str) -> bool {
+    !slug.is_empty() && !slug.contains('%') && !slug.chars().any(char::is_whitespace)
+}
+
+fn validate_rewrite_slug(slug: &str) -> Result<(), PostTypeDefError> {
+    if is_valid_rewrite_slug(slug) {
+        return Ok(());
+    }
+    Err(PostTypeDefError::InvalidRewriteSlug {
+        slug: slug.to_owned(),
+    })
+}
+
+fn validate_archive_slug(slug: &str) -> Result<(), PostTypeDefError> {
+    if is_valid_archive_slug(slug) {
+        return Ok(());
+    }
+    Err(PostTypeDefError::InvalidArchiveSlug {
+        slug: slug.to_owned(),
+    })
+}
+
 fn validate_post_type_name(name: &str) -> Result<(), PostTypeDefError> {
     let len = name.chars().count();
     if len == 0 {
@@ -520,6 +589,80 @@ mod tests {
                 .with_rest_base("tutorials v2"),
             Err(PostTypeDefError::InvalidRestBase {
                 base: "tutorials v2".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn rewrite_slug_with_space_is_rejected() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.rewrite_slug = Some("two words".to_owned());
+        assert_eq!(
+            def.validate(),
+            Err(PostTypeDefError::InvalidRewriteSlug {
+                slug: "two words".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn rewrite_slug_empty_is_rejected() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.rewrite_slug = Some(String::new());
+        assert_eq!(
+            def.validate(),
+            Err(PostTypeDefError::InvalidRewriteSlug {
+                slug: String::new()
+            })
+        );
+    }
+
+    #[test]
+    fn rewrite_slug_with_balanced_tag_is_accepted() {
+        // A CPT nested under another CPT's permastruct: `%tutorial_slug%` is a
+        // valid tag placeholder, not a stray percent.
+        let mut def = PostTypeDef::new("capitulo").unwrap();
+        def.rewrite_slug = Some("tutorial/%tutorial_slug%".to_owned());
+        assert_eq!(def.validate(), Ok(()));
+    }
+
+    #[test]
+    fn rewrite_slug_with_stray_percent_is_rejected() {
+        for slug in ["tutorial/%slug", "tutorial/%%/x", "tutorial/%"] {
+            let mut def = PostTypeDef::new("tutorial").unwrap();
+            def.rewrite_slug = Some(slug.to_owned());
+            assert_eq!(
+                def.validate(),
+                Err(PostTypeDefError::InvalidRewriteSlug {
+                    slug: slug.to_owned()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn archive_slug_with_percent_is_rejected() {
+        // Archive bases are literal paths: a `%tag%` there would never expand.
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.has_archive = true;
+        def.archive_slug = Some("%tutorial%".to_owned());
+        assert_eq!(
+            def.validate(),
+            Err(PostTypeDefError::InvalidArchiveSlug {
+                slug: "%tutorial%".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn archive_slug_with_space_is_rejected() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.has_archive = true;
+        def.archive_slug = Some("tuto riales".to_owned());
+        assert_eq!(
+            def.validate(),
+            Err(PostTypeDefError::InvalidArchiveSlug {
+                slug: "tuto riales".to_owned()
             })
         );
     }

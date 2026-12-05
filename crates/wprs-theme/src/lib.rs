@@ -31,7 +31,8 @@ pub mod bundled;
 mod button;
 #[path = "blocks/calendar.rs"]
 pub mod calendar;
-pub mod canonical;
+mod canonical;
+pub use canonical::redirect_response_with_status;
 #[path = "block_template.rs"]
 pub mod canvas;
 #[path = "blocks/categories.rs"]

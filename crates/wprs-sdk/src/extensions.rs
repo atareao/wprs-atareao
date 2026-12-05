@@ -438,7 +438,7 @@ pub struct HostPostQuery {
     pub meta_key: Option<String>,
     pub meta_value: Option<String>,
     pub post_parent: Option<i64>,
-    /// `0` equivale a `1`.
+    /// Number of posts to return. `0` is treated as `1`.
     pub limit: usize,
 }
 
@@ -484,12 +484,12 @@ pub trait PluginHost:
     fn host_list_posts(&mut self, _limit: usize) -> Vec<HostPostSummary> {
         Vec::new()
     }
-    /// Termina la petición con `status` (300..=399) hacia `url`.
+    /// End the request with `status` (300..=399) redirecting to `url`.
     ///
-    /// Un `url` vacío o un `status` fuera de rango es un no-op. Si ya hay un
-    /// redirect pendiente, la primera llamada gana.
+    /// An empty `url` or an out-of-range `status` is a no-op. If a redirect is
+    /// already pending, the first call wins.
     fn host_redirect(&mut self, _url: &str, _status: u16) {}
-    /// Posts publicados que cumplen el filtro, con su permalink.
+    /// Published posts matching the filter, each with its permalink.
     fn host_query_posts(&mut self, _query: &HostPostQuery) -> Vec<HostPostSummary> {
         Vec::new()
     }

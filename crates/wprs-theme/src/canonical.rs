@@ -45,8 +45,10 @@ fn html_content_type<C: crate::ThemeContext>(ctx: &mut C) -> Result<(String, Str
 /// `main: None` skips the header logic tied to the main query (feed
 /// Content-Type, 404/login no-cache headers) and sends the default HTML
 /// Content-Type. An input `status` outside `300..=399` is a no-op (`Ok(None)`)
-/// so the request continues; a `wp_redirect` or `wp_redirect_status` filter
-/// that yields an unusable Location or status is refused.
+/// so the request continues. A Location the sanitizer would rewrite (an unsafe
+/// URL supplied by the request itself, e.g. with CR/LF or a space) is dropped
+/// and the request continues. A `wp_redirect` or `wp_redirect_status` filter
+/// that yields a different Location or an unusable status is refused.
 pub fn redirect_response_with_status<C: crate::ThemeContext>(
     ctx: &mut C,
     main: Option<&WpQuery>,
@@ -69,14 +71,23 @@ pub fn redirect_response_with_status<C: crate::ThemeContext>(
         &[text(&location)],
     )
     .to_int();
+    // R4: a filter that rewrites the Location is not supported.
+    if location != target {
+        return Err(ThemeError::Unsupported(
+            "filtered redirect sanitization/status".into(),
+        ));
+    }
     if location.is_empty() || location == b"0" {
         return Ok(None);
     }
-    if !(300..400).contains(&status)
-        || location != target
-        || location.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
+    // An unsafe Location from the request is dropped, not an error: the request
+    // continues instead of turning the whole response into a 500.
+    if location.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
         || !sanitize_redirect_keeps(&location)
     {
+        return Ok(None);
+    }
+    if !(300..400).contains(&status) {
         return Err(ThemeError::Unsupported(
             "filtered redirect sanitization/status".into(),
         ));
@@ -229,6 +240,24 @@ mod tests {
         assert!(
             redirect_response_with_status(&mut ctx, None, b"", 301)
                 .expect("empty location is a no-op, not an error")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn redirect_with_unsafe_input_location_is_dropped() {
+        // An unsafe URL coming from the request itself must not abort the
+        // request with a 500: it is dropped and the request continues.
+        let mut ctx = MockThemeCtx::new();
+        assert!(
+            redirect_response_with_status(&mut ctx, None, b"/x\n/", 301)
+                .expect("an unsafe request Location is dropped, not an error")
+                .is_none()
+        );
+        let mut ctx = MockThemeCtx::new();
+        assert!(
+            redirect_response_with_status(&mut ctx, None, b"/has space/", 301)
+                .expect("a Location the sanitizer would rewrite is dropped")
                 .is_none()
         );
     }
