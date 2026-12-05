@@ -79,6 +79,11 @@ wp-content/
 - `wprs-sdk::PluginHost`: `host_redirect(url, status)` y `host_query_posts(HostPostQuery)`, con consumo del redirect pendiente tras `parse_request` y en `template_redirect`. Sin esto un plugin no puede hacer los 301 del legacy.
 - Riesgo asociado: son cambios en crates de core en un fork privado; requieren rebase periódico (ya contemplado en la tabla de riesgos).
 
+### Delta de core descubierto en S2.1 (2026-12-05)
+- `HostPostSummary` gana `slug: String` (el `post_name`). El filtro `post_type_link` de un capítulo necesita el slug del tutorial padre para sustituir `%tutorial_slug%`; `HostPostSummary` sólo exponía `url`, y parsearla para extraer el slug sería frágil y rompería con permalinks planos.
+- `WP::parse_request` (core) hace públicas las `query_var` de los CPT viewable, igual que `register_post_type()` con `add_query_var`. Sin ello las reglas de single de CPT (`tutorial=<slug>`) se descartaban y `/tutorial/<slug>/` daba 404 salvo que el plugin registrara a mano cada var.
+- Los permastructs extra (`wprs-query::wp_rewrite`) se fusionan de más específico a menos (más tags primero). Es una divergencia deliberada de WordPress: WP emite también la regla intermedia con tag de un permastruct anidado (`tutorial/%tutorial_slug%/%capitulo%` produce `tutorial/([^/]+)/?$`) y, según el orden de registro, puede tapar el single superficial (`tutorial/([^/]+)/?$` de `tutorial`). Ordenar por especificidad hace el resultado determinista independientemente del orden de registro.
+
 ## Estimación de Esfuerzo
 
 | Fase | Semanas | Descripción |

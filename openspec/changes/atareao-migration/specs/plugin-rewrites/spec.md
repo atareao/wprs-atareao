@@ -41,17 +41,14 @@ Verificación en producción: `/tutoriales/`, `/aplicaciones/`, `/podcast/`, `/s
 ```rust
 // tag y query vars
 cx.register_rewrite_tag("%tutorial_slug%", "([^/]+)", "tutorial_slug=");
+cx.register_query_var("tutorial_slug");
 cx.register_query_var("chapter");
 cx.register_query_var("episode_number");
 cx.register_query_var("season");
 
-// permastruct del capítulo (permalink real)
-cx.register_permastruct(
-    "capitulo",
-    "tutorial/%tutorial_slug%/%capitulo%",
-    false,
-    EP_PERMALINK | EP_PAGES,
-);
+// El permastruct de `capitulo` no se registra aquí: el core S2.0 lo deriva
+// de `PostTypeDef.rewrite_slug = "tutorial/%tutorial_slug%"`. El plugin sólo
+// aporta el tag `%tutorial_slug%` que ese permastruct necesita.
 
 // reglas top, en este orden
 cx.register_rewrite_rule(
@@ -73,7 +70,7 @@ cx.register_rewrite_rule(
 Los archivos y los singles los genera el core desde `PostTypeDef` (S2.0): el plugin sólo declara en `cpts.rs` `archive_slug` (`tutoriales`, `aplicaciones`) y `map_meta_cap`.
 
 ## Filtros
-- **`post_type_link`** (`capitulo`): sustituye `%tutorial_slug%` por el slug del tutorial padre. Resolución del padre: meta `tutorial-id`; si falta, `post_parent`. Si no se resuelve, el tag se deja intacto (no se inventan URLs).
+- **`post_type_link`** (`capitulo`): sustituye `%tutorial_slug%` por el slug del tutorial padre. Resolución del padre: meta `tutorial-id`; si falta, `post_parent`. Si no se resuelve, el tag se deja intacto (no se inventan URLs). El padre resuelto debe ser de tipo `tutorial`; si no lo es, se intenta `post_parent` y, si tampoco resuelve, el tag se deja intacto.
 - **`request`**, en este orden:
   1. `chapter` presente → tutorial por `tutorial_slug` (`host_query_posts` con `slug`) y capítulo por meta `numero-capitulo = chapter` + `tutorial-id = tutorial_id`; si existe → `host_redirect(permalink, 301)`.
   2. `episode_number` presente → podcast por meta `number` → `host_redirect(permalink, 301)`.
@@ -99,6 +96,9 @@ Los archivos y los singles los genera el core desde `PostTypeDef` (S2.0): el plu
 - Número con ceros (`03`) → 3 (parseo entero).
 - Tutorial llamado `temporada` no rompe `/podcast/temporada/2/`: la regla de podcast es más específica y va en `top`.
 - `/podcast/temporada/abc/` no matchea la regla (regex numérica) → 404.
+- Capítulo o episodio con `post_name` numérico (p. ej. `3` / `42`) → el redirect no se emite: el destino volvería a matchear la regla numérica y provocaría un bucle 301. Un contenido así no es servible con este mapa.
+- Capítulo legado sin `post_parent` ni meta `tutorial-id` que caiga más allá de los 200 primeros candidatos con el mismo `numero-capitulo`: el redirect no se emite (404 en vez de 301). Aceptado porque el legacy puebla `post_parent`/`tutorial-id` y el desempate real es por meta.
+- `number` de episodio repetido entre temporadas: el redirect va al primero por `menu_order, ID`; la URL no codifica temporada, así que la ambigüedad es la del legacy.
 
 ## Non-Goals
 - Taxonomía `season`: el legacy usa post meta.

@@ -1,14 +1,14 @@
 //! Declarative custom post types contributed by `atareao-functionality`.
 //!
 //! Since S0, plugins expose post types through `Plugin::post_types` and the
-//! core installs them once at boot. These definitions only declare the content
-//! model: names, labels, REST exposure, editor supports and capability mapping.
-//! They do **not** create routes, permalinks or archives by themselves.
+//! core installs them once at boot; the core also derives each type's single
+//! permastruct and archive from these definitions (S2.0). These definitions
+//! only declare the atareao.es content model: names, labels, REST exposure,
+//! editor supports, archive slugs and capability mapping.
 //!
-//! `has_archive` is a boolean and `rewrite_slug` is model metadata that S0 does
-//! not consume for URL generation. S2 registers rewrite tags, permalinks and
-//! the `/tutoriales/` and `/aplicaciones/` archives (with their archive links)
-//! through `ExtensionContext`, without changing `PostTypeDef`.
+//! The rewrite tags and rules the permastructs need (`%tutorial_slug%`, the
+//! chapter permastruct, the numeric redirects) are registered by
+//! [`crate::rewrites`], not here.
 
 use wprs_sdk::model::post_defs::{PostTypeDef, PostTypeFeature};
 
@@ -31,6 +31,10 @@ pub fn defs() -> Vec<PostTypeDef> {
 fn tutorial() -> PostTypeDef {
     let mut def = base(TUTORIAL, "Tutorial");
     def.has_archive = true;
+    // `/tutoriales/`, distinct from the `/tutorial/<slug>/` single base.
+    def.archive_slug = Some("tutoriales".to_owned());
+    // The legacy site maps the tutorial capabilities to their meta caps.
+    def.map_meta_cap = true;
     def.rewrite_slug = Some(TUTORIAL.to_owned());
     def
 }
@@ -45,6 +49,8 @@ fn capitulo() -> PostTypeDef {
 fn aplicacion() -> PostTypeDef {
     let mut def = base(APLICACION, "Aplicación");
     def.has_archive = true;
+    // `/aplicaciones/`, distinct from the `/aplicacion/<slug>/` single base.
+    def.archive_slug = Some("aplicaciones".to_owned());
     def.rewrite_slug = Some(APLICACION.to_owned());
     def
 }
@@ -52,6 +58,7 @@ fn aplicacion() -> PostTypeDef {
 fn podcast() -> PostTypeDef {
     let mut def = base(PODCAST, "Podcast");
     def.has_archive = true;
+    // No `archive_slug`: the archive lives at the `/podcast/` rewrite base.
     def.rewrite_slug = Some(PODCAST.to_owned());
     def
 }
@@ -59,6 +66,7 @@ fn podcast() -> PostTypeDef {
 fn software() -> PostTypeDef {
     let mut def = base(SOFTWARE, "Software");
     def.has_archive = true;
+    // No `archive_slug`: the archive lives at the `/software/` rewrite base.
     def.rewrite_slug = Some(SOFTWARE.to_owned());
     def
 }
@@ -86,7 +94,9 @@ fn base(name: &str, label: &str) -> PostTypeDef {
         exclude_from_search: false,
         hierarchical: false,
         has_archive: false,
-        // S2.0 model fields; the plugin's rewrite/archive tuning is S2.1.
+        // Archive slug and meta-cap mapping are per type: tutorials and
+        // applications archive under a plural slug, podcast/software keep the
+        // `rewrite_slug` base (`/podcast/`, `/software/`). See the builders.
         archive_slug: None,
         map_meta_cap: false,
         query_var: Some(name.to_owned()),
@@ -105,12 +115,13 @@ fn base(name: &str, label: &str) -> PostTypeDef {
 mod tests {
     use super::*;
     use crate::AtareaoFunctionalityPlugin;
+    use crate::test_support::TestCtx;
     use std::collections::HashSet;
     use wprs_sdk::Plugin;
     use wprs_sdk::model::post_defs::MAX_POST_TYPE_NAME_LEN;
 
     fn post_types() -> Vec<PostTypeDef> {
-        <AtareaoFunctionalityPlugin as Plugin<()>>::post_types(&AtareaoFunctionalityPlugin)
+        defs()
     }
 
     fn declared(name: &str) -> PostTypeDef {
@@ -160,6 +171,8 @@ mod tests {
         let def = declared(TUTORIAL);
         assert_common(&def, "tutorial", "tutorial");
         assert!(def.has_archive);
+        assert_eq!(def.archive_slug.as_deref(), Some("tutoriales"));
+        assert!(def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -168,6 +181,8 @@ mod tests {
         let def = declared(CAPITULO);
         assert_common(&def, "capitulo", "tutorial/%tutorial_slug%");
         assert!(!def.has_archive);
+        assert_eq!(def.archive_slug, None);
+        assert!(!def.map_meta_cap);
         let mut supports = legacy_supports();
         supports.push(PostTypeFeature::PageAttributes);
         assert_eq!(def.supports, supports);
@@ -178,6 +193,8 @@ mod tests {
         let def = declared(APLICACION);
         assert_common(&def, "aplicacion", "aplicacion");
         assert!(def.has_archive);
+        assert_eq!(def.archive_slug.as_deref(), Some("aplicaciones"));
+        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -186,6 +203,8 @@ mod tests {
         let def = declared(PODCAST);
         assert_common(&def, "podcast", "podcast");
         assert!(def.has_archive);
+        assert_eq!(def.archive_slug, None);
+        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -194,7 +213,20 @@ mod tests {
         let def = declared(SOFTWARE);
         assert_common(&def, "software", "software");
         assert!(def.has_archive);
+        assert_eq!(def.archive_slug, None);
+        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
+    }
+
+    #[test]
+    fn only_tutorial_maps_meta_capabilities() {
+        let defs = post_types();
+        let mapped: Vec<&str> = defs
+            .iter()
+            .filter(|def| def.map_meta_cap)
+            .map(|def| def.name.as_str())
+            .collect();
+        assert_eq!(mapped, [TUTORIAL]);
     }
 
     #[test]
@@ -245,8 +277,10 @@ mod tests {
             ])
         );
         assert!(
-            <AtareaoFunctionalityPlugin as Plugin<()>>::taxonomies(&AtareaoFunctionalityPlugin)
-                .is_empty()
+            <AtareaoFunctionalityPlugin as Plugin<TestCtx>>::taxonomies(
+                &AtareaoFunctionalityPlugin
+            )
+            .is_empty()
         );
     }
 }

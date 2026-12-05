@@ -7,23 +7,23 @@
 //!
 //! - Five custom post types: `tutorial`, `capitulo`, `aplicacion`, `podcast`
 //!   and `software` (see [`cpts`]).
-//! - Later stages add rewrite rules, meta boxes, REST fields, block bindings,
-//!   shortcodes, admin pages and the Matrix contact form.
+//! - Rewrite rules, permalinks and redirects for the atareao.es URL map (see
+//!   [`rewrites`]).
+//! - Later stages add meta boxes, REST fields, block bindings, shortcodes,
+//!   admin pages and the Matrix contact form.
 //!
-//! # S1 scope and deviations from `specs/plugin-core`
+//! # S1/S2 scope and deviations from `specs/plugin-core`
 //!
 //! - S0 replaced the spec's imperative `register_post_type(cx, …)` with a
 //!   declarative surface: [`Plugin::post_types`] returns [`PostTypeDef`]s and
-//!   the core installs them once at boot. S1 therefore implements
-//!   `post_types()` and leaves [`Plugin::load`] empty to avoid registering the
-//!   same content twice.
-//! - `has_archive` is a boolean and `rewrite_slug` is model metadata: S0 does
-//!   not turn it into routes, permalinks or archives. S2 registers
-//!   `/tutoriales/` and `/aplicaciones/` (and their archive links) through
-//!   `ExtensionContext`; `PostTypeDef` is not changed.
+//!   the core installs them once at boot. [`Plugin::load`] therefore does not
+//!   register the content model again; it only adds the per-request rewrites.
+//! - The core derives each type's single permastruct and archive from the
+//!   [`PostTypeDef`] (S2.0), so the plugin declares `archive_slug`
+//!   (`tutoriales`, `aplicaciones`) and `map_meta_cap` in [`cpts`] instead of
+//!   registering archives by hand.
 //! - [`AtareaoContext`] builds on `WprsCfContext` and `WprsSecurityContext`,
-//!   both blanket-implemented over `PluginHost`. It is defined for the runtime
-//!   hooks of S2–S5 but not consumed by S1, which needs no request context.
+//!   both blanket-implemented over `PluginHost`.
 //!
 //! # REST bases
 //!
@@ -40,6 +40,10 @@
 
 pub mod context;
 pub mod cpts;
+pub mod rewrites;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use context::AtareaoContext;
 
@@ -72,19 +76,15 @@ impl AtareaoFunctionalityPlugin {
     }
 }
 
-/// S1 registers no per-request hooks, so `C` is deliberately unconstrained.
-/// S2 will bind it to [`AtareaoContext`] when `load` starts registering
-/// rewrites, meta boxes and REST fields.
-impl<C> Plugin<C> for AtareaoFunctionalityPlugin {
+/// `C` is bound to [`AtareaoContext`] because `load` registers rewrite filters
+/// through the host extension and hook registries.
+impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
     fn meta(&self) -> PluginMeta {
         Self::plugin_meta()
     }
 
-    fn load(&self, _cx: &mut C) {
-        // S1 only declares content. `post_types()` installs the five CPTs at
-        // boot; registering them again from `load` would duplicate them.
-        // Runtime hooks (rewrites, meta boxes, REST fields, Matrix) land in
-        // S2–S5 and will take `C: AtareaoContext`.
+    fn load(&self, cx: &mut C) {
+        rewrites::register(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -95,9 +95,10 @@ impl<C> Plugin<C> for AtareaoFunctionalityPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestCtx;
     use std::sync::Arc;
     use wprs_sdk::model::post_defs::ContentDefsError;
-    use wprs_sdk::{PluginError, PluginRegistry};
+    use wprs_sdk::{ExtensionContext, PluginError, PluginRegistry};
 
     #[test]
     fn plugin_meta_matches_the_php_header() {
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn plugin_registers_once_in_a_plugin_registry() {
-        let mut registry = PluginRegistry::<()>::new();
+        let mut registry = PluginRegistry::<TestCtx>::new();
         registry
             .register(Arc::new(AtareaoFunctionalityPlugin))
             .expect("first registration must succeed");
@@ -134,7 +135,7 @@ mod tests {
 
     #[test]
     fn content_defs_aggregate_the_five_post_types() {
-        let mut registry = PluginRegistry::<()>::new();
+        let mut registry = PluginRegistry::<TestCtx>::new();
         registry
             .register(Arc::new(AtareaoFunctionalityPlugin))
             .expect("register plugin");
@@ -159,19 +160,19 @@ mod tests {
     fn duplicate_post_type_across_plugins_is_rejected() {
         struct OtherPlugin;
 
-        impl Plugin<()> for OtherPlugin {
+        impl Plugin<TestCtx> for OtherPlugin {
             fn meta(&self) -> PluginMeta {
                 PluginMeta::new("other-plugin", "Other Plugin", "1.0.0")
             }
 
-            fn load(&self, _cx: &mut ()) {}
+            fn load(&self, _cx: &mut TestCtx) {}
 
             fn post_types(&self) -> Vec<PostTypeDef> {
                 cpts::defs()
             }
         }
 
-        let mut registry = PluginRegistry::<()>::new();
+        let mut registry = PluginRegistry::<TestCtx>::new();
         registry
             .register(Arc::new(AtareaoFunctionalityPlugin))
             .expect("register atareao plugin");
@@ -188,6 +189,33 @@ mod tests {
                     "other-plugin".to_owned(),
                 ],
             })
+        );
+    }
+
+    #[test]
+    fn load_registers_the_rewrite_surface() {
+        let mut registry = PluginRegistry::<TestCtx>::new();
+        registry
+            .register(Arc::new(AtareaoFunctionalityPlugin))
+            .expect("register plugin");
+
+        let mut cx = TestCtx::new();
+        let errors = registry.load_active(&[AtareaoFunctionalityPlugin::FILE.to_owned()], &mut cx);
+        assert!(errors.is_empty(), "load must not fail: {errors:?}");
+
+        let ext = cx.extensions_ref();
+        assert_eq!(
+            ext.query_vars(),
+            ["tutorial_slug", "chapter", "episode_number", "season"]
+        );
+        // The core derives the `capitulo` permastruct from `rewrite_slug`; the
+        // plugin must not add a second copy.
+        assert!(ext.rewrite_extras.permastructs.is_empty());
+        assert!(
+            ext.rewrite_extras
+                .tags
+                .iter()
+                .any(|(tag, _, _)| tag == "%tutorial_slug%")
         );
     }
 }

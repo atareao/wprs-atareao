@@ -63,6 +63,7 @@ Para cada CPT del overlay con `has_archive`, después de las reglas built-in y a
 ```
 Y un permastruct de single `{name}` con estructura `"{permalink_base}/%{name}%"`, `EP_PERMALINK | EP_PAGES`, `with_front = false`.
 - `RewriteExtras.extra_rules_top` de los plugins sigue teniendo prioridad sobre estas reglas.
+- Los permastructs extra se fusionan de más específico (más tags) a menos, para que el permastruct superficial gane su base compartida; se asume un tag por segmento.
 - Las reglas se generan por request desde el registro; no se persisten en `options.rewrite_rules`.
 
 ## Behavioral requirements

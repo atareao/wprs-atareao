@@ -370,6 +370,7 @@ mod tests {
             self.posts.get(&post_id).map(|p| HostPostSummary {
                 id: p.id,
                 title: p.title.clone(),
+                slug: String::new(),
                 url: p.url.clone(),
                 post_type: p.post_type.clone(),
                 status: p.status.clone(),
@@ -382,6 +383,7 @@ mod tests {
                 .map(|p| HostPostSummary {
                     id: p.id,
                     title: p.title.clone(),
+                    slug: String::new(),
                     url: p.url.clone(),
                     post_type: p.post_type.clone(),
                     status: p.status.clone(),

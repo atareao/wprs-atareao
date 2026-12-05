@@ -143,36 +143,60 @@ impl Wp {
         }
         self.query_vars = PhpArray::new();
         let (perma_query_vars, mut error, unset_get_error) = self.match_rewrite(ctx, request)?;
-        let mut list = PhpArray::new();
-        for (i, name) in PUBLIC_QUERY_VARS.iter().enumerate() {
-            list.insert(Key::Int(i as i64), text(name.as_bytes()));
-        }
-        let mut public: Vec<Vec<u8>> =
-            match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
-                Value::Array(list) => list
-                    .iter()
-                    .filter_map(|(_, v)| match v {
-                        Value::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => {
-                    return Err(QueryError::Unsupported(
-                        "non-array query_vars filter result",
-                    ));
-                }
-            };
-        // Plugin query vars must survive so plugin rules are not discarded.
-        for var in ctx.plugin_query_vars() {
-            let bytes = var.as_bytes();
-            if !public.iter().any(|v| v == bytes) {
-                public.push(bytes.to_vec());
-            }
-        }
+        // `register_post_type()` runs `$wp->add_query_var( $args->query_var )`,
+        // so a post type's `query_var` is public without any plugin help. A var
+        // that collides with a built-in (`?name=`, `?p=`, `?post_type=` ...)
+        // keeps its built-in meaning: it is not remapped to `post_type` + `name`
+        // below, which would hijack the request. WordPress does not check this;
+        // WPRS prefers `?name=x` to stay `name=x`.
         let post_type_vars: Vec<(&str, &str)> = registry::all_post_types()
             .filter(|t| registry::is_post_type_viewable(t))
             .filter_map(|t| t.query_var.map(|v| (v, t.name)))
+            .filter(|(var, _)| !PUBLIC_QUERY_VARS.contains(var))
             .collect();
+        // Seed the list the `query_vars` filter sees with the plugin vars and
+        // the post type vars, so a plugin can inspect or drop the complete set,
+        // as in WordPress where `add_query_var()` runs during registration.
+        let mut names: Vec<Vec<u8>> = PUBLIC_QUERY_VARS
+            .iter()
+            .map(|name| name.as_bytes().to_vec())
+            .collect();
+        // `plugin_query_vars()` borrows `ctx`; copy before the filter's
+        // mutable borrow.
+        let plugin_vars: Vec<Vec<u8>> = ctx
+            .plugin_query_vars()
+            .iter()
+            .map(|var| var.as_bytes().to_vec())
+            .collect();
+        for var in &plugin_vars {
+            if !names.contains(var) {
+                names.push(var.clone());
+            }
+        }
+        for (var, _) in &post_type_vars {
+            let bytes = var.as_bytes();
+            if !names.iter().any(|name| name.as_slice() == bytes) {
+                names.push(bytes.to_vec());
+            }
+        }
+        let mut list = PhpArray::new();
+        for (i, name) in names.iter().enumerate() {
+            list.insert(Key::Int(i as i64), text(name.as_slice()));
+        }
+        let public: Vec<Vec<u8>> = match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
+            Value::Array(list) => list
+                .iter()
+                .filter_map(|(_, v)| match v {
+                    Value::String(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => {
+                return Err(QueryError::Unsupported(
+                    "non-array query_vars filter result",
+                ));
+            }
+        };
         for var in &public {
             let name = Key::from_bytes(var.clone());
             // match_rewrite unset( $_GET['error'] ) for a matched rule or an

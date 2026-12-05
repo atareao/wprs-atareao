@@ -422,6 +422,8 @@ pub struct HostAttachmentInfo {
 pub struct HostPostSummary {
     pub id: i64,
     pub title: String,
+    /// Post slug (`post_name`), e.g. `linux-basico`.
+    pub slug: String,
     pub url: String,
     pub post_type: String,
     pub status: String,
