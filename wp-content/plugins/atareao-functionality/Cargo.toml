@@ -1,0 +1,21 @@
+[package]
+name = "wprs-plugin-atareao-functionality"
+version = "2.0.0"
+edition.workspace = true
+license.workspace = true
+description = "Atareao.es content layer: custom post types, rewrite rules, meta boxes, REST fields and integrations."
+
+[package.metadata.wprs]
+name = "Atareao Functionality"
+version = "2.0.0"
+description = "Atareao.es content layer: custom post types, rewrite rules, meta boxes, REST fields and integrations."
+author = "Lorenzo"
+author_uri = "https://atareao.es/"
+plugin_uri = "https://atareao.es/"
+text_domain = "atareao-functionality"
+sdk_version = "1.0.0"
+
+[dependencies]
+wprs-plugin-cf = { path = "../wprs-cf" }
+wprs-plugin-security = { path = "../wprs-security" }
+wprs-sdk = { path = "../../../crates/wprs-sdk" }

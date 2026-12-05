@@ -39,70 +39,37 @@ impl<C: WprsCfContext + WprsSecurityContext + PluginHost> AtareaoContext for C {
 ```
 
 ### 5 CPTs Registration
-```rust
-// En cpts.rs
-pub fn register<C: AtareaoContext>(cx: &mut C) {
-    // Tutorial
-    register_post_type(cx, "tutorial", PostTypeArgs {
-        labels: tutorial_labels(),
-        description: Some("Tutoriales sobre Linux, Open Source y tecnología."),
-        public: true,
-        publicly_queryable: true,
-        show_ui: true,
-        show_in_menu: true,
-        rewrite: Some(RewriteArgs { slug: "tutorial", with_front: false }),
-        has_archive: Some("tutoriales"),
-        menu_position: 5,
-        menu_icon: "dashicons-book-alt",
-        supports: vec!["title", "editor", "author", "thumbnail", "excerpt", "comments", "revisions", "custom-fields"],
-        show_in_rest: true,
-    });
 
-    // Capítulo (hierárquico bajo tutorial via meta tutorial-id)
-    register_post_type(cx, "capitulo", PostTypeArgs {
-        labels: capitulo_labels(),
-        rewrite: Some(RewriteArgs { slug: "tutorial/%tutorial_slug%", with_front: false }),
-        has_archive: false,
-        menu_position: 6,
-        menu_icon: "dashicons-media-document",
-        supports: vec!["title", "editor", "author", "thumbnail", "excerpt", "comments", "revisions", "custom-fields", "page-attributes"],
-        show_in_rest: true,
-    });
+S0 sustituye el registro imperativo por la superficie declarativa
+`Plugin::post_types() -> Vec<PostTypeDef>`; el core instala las definiciones una
+vez en boot. Los valores efectivos de S1 (`src/cpts.rs`) son:
 
-    // Aplicación
-    register_post_type(cx, "aplicacion", PostTypeArgs {
-        labels: aplicacion_labels(),
-        description: Some("Aplicaciones para Linux, Open Source y tecnología."),
-        rewrite: Some(RewriteArgs { slug: "aplicacion" }),
-        has_archive: Some("aplicaciones"),
-        menu_position: 7,
-        menu_icon: "dashicons-smartphone",
-        show_in_rest: true,
-    });
+| CPT | `label` | `rest_base` | `capability_type` | `has_archive` | `rewrite_slug`* | `supports` |
+|---|---|---|---|---|---|---|
+| `tutorial` | Tutorial | `tutorial` | `("post", "posts")` | `true` | `tutorial` | `title`, `editor`, `author`, `thumbnail`, `excerpt`, `comments`, `revisions`, `custom-fields` |
+| `capitulo` | Capítulo | `capitulo` | `("post", "posts")` | `false` | `tutorial/%tutorial_slug%` | los anteriores + `page-attributes` |
+| `aplicacion` | Aplicación | `aplicacion` | `("post", "posts")` | `true` | `aplicacion` | los anteriores |
+| `podcast` | Podcast | `podcast` | `("post", "posts")` | `true` | `podcast` | los anteriores |
+| `software` | Software | `software` | `("post", "posts")` | `true` | `software` | los anteriores |
 
-    // Podcast
-    register_post_type(cx, "podcast", PostTypeArgs {
-        labels: podcast_labels(),
-        description: Some("El podcast de Linux y Open Source"),
-        rewrite: Some(RewriteArgs { slug: "podcast" }),
-        has_archive: true,
-        menu_position: 8,
-        menu_icon: "dashicons-microphone",
-        show_in_rest: true,
-    });
+Común a los cinco: `public = true`, `publicly_queryable = true`,
+`show_in_rest = true`, `exclude_from_search = false`, `hierarchical = false` y
+`query_var = <name>`.
 
-    // Software
-    register_post_type(cx, "software", PostTypeArgs {
-        labels: software_labels(),
-        description: Some("Software para Linux, Open Source y tecnología."),
-        rewrite: Some(RewriteArgs { slug: "software" }),
-        has_archive: true,
-        menu_position: 9,
-        menu_icon: "dashicons-desktop",
-        show_in_rest: true,
-    });
-}
-```
+\* `rewrite_slug` es metadato del modelo: S0 no genera URLs con él (ver
+*Archive slugs* en §Rewrite Rules).
+
+- **`rest_base` singular**: el legacy no declara `rest_base`, de modo que
+  WordPress usa el nombre del CPT. Scenario 1 espera `/wp/v2/tutorial`, no
+  `/wp/v2/tutorials`.
+- **`capability_type` `("post", "posts")`**: el legacy registra con
+  `'capability_type' => 'post'`. Nota para S2: `map_meta_cap` está hoy
+  hardcodeado a `true` en S0 y debe revisarse para igualar al legacy, donde
+  solo `tutorial` lo activa.
+- **`has_archive` es booleano** y no codifica el slug del archivo; los archivos
+  y permalinks se registran en S2.
+- Descripciones, `menu_position`, `menu_icon` y labels plurales del legacy no
+  existen en `PostTypeDef` y no forman parte de S1.
 
 ### Rewrite Rules + Redirects
 ```rust
@@ -131,6 +98,23 @@ pub fn register<C: AtareaoContext>(cx: &mut C) {
     add_filter(cx, POST_TYPE_LINK, 10, capitulo_permalink);
 }
 ```
+
+#### Archive slugs
+
+`PostTypeDef::has_archive` es un `bool` y `PostTypeDef::rewrite_slug` no genera
+rewrite rules, permalinks ni archives hoy. Por tanto, tras S1 **no existen**
+`/tutoriales/` ni `/aplicaciones/` por sí solos.
+
+S2 (`src/rewrites.rs`, vía `ExtensionContext::register_rewrite_rule`,
+`register_permastruct`, `register_rewrite_tag` y los filtros de permalink) debe:
+
+- registrar el archivo de `tutorial` en `/tutoriales/` y el de `aplicacion` en
+  `/aplicaciones/`, con su link de archivo correcto;
+- registrar los permalinks de capítulo (`tutorial/%tutorial_slug%`) y los
+  redirects por número/temporada;
+- revisar `map_meta_cap` para que solo `tutorial` lo active, como el legacy.
+
+No se modifica `PostTypeDef` (S0 ya está fusionado) para esto.
 
 ### Meta Boxes (Admin)
 ```rust

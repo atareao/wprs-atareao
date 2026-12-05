@@ -28,6 +28,7 @@ members = [
     "crates/wprs-sdk",
     "crates/wprs-theme",
     "crates/wprs-theme-macros",
+    "wp-content/plugins/atareao-functionality",
     "wp-content/plugins/wprs-cf",
     "wp-content/plugins/wprs-security",
     "wp-content/themes/twentytwentyone",

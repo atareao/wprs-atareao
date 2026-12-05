@@ -28,6 +28,11 @@ fn compiled_plugins() -> Arc<wprs_sdk::PluginRegistry<Ctx>> {
     registry
         .register(Arc::new(wprs_plugin_security::WprsSecurityPlugin))
         .expect("register WPRS Security plugin");
+    registry
+        .register(Arc::new(
+            wprs_plugin_atareao_functionality::AtareaoFunctionalityPlugin,
+        ))
+        .expect("register Atareao Functionality plugin");
     Arc::new(registry)
 }
 

@@ -39,6 +39,8 @@ Rama: `feature/atareao-plugin-core`
 - **RED**: tests del crate `wprs-plugin-atareao-functionality` que comprueben, para cada CPT (`tutorial`, `capitulo`, `aplicacion`, `podcast`, `software`): registrado, `show_in_rest`, `rest_base` esperado, `has_archive`, `supports`, rewrite slug y límite de 20 caracteres. Test de doble registro → error.
 - **GREEN**: `wp-content/plugins/atareao-functionality/{Cargo.toml, atareao-functionality.php, src/lib.rs, src/context.rs, src/cpts.rs}`; registrar en workspace, en `crates/wprs/Cargo.toml` y en `main.rs`.
 - **REFACTOR**: clippy/fmt.
+- **Decisiones de auditoría**: `rest_base` singular (`tutorial`, `capitulo`, …) porque el legacy no lo declara y WP usa el nombre del CPT; `capability_type = ("post", "posts")` en los cinco, como el legacy; `supports` completo del legacy en los cinco (`title`, `editor`, `author`, `thumbnail`, `excerpt`, `comments`, `revisions`, `custom-fields`, más `page-attributes` solo en `capitulo`).
+- **Desviación — archive slugs**: `PostTypeDef::has_archive` es `bool` y `rewrite_slug` no genera URLs hoy. `/tutoriales/` y `/aplicaciones/` se registran en S2 vía `ExtensionContext`; no se modifica `PostTypeDef` (S0 fusionado).
 - Contratos: `openspec/changes/atareao-migration/specs/plugin-core/spec.md` §5 CPTs Registration y §Context Trait.
 
 ### S2 — Rewrites y redirects (T2.4)
@@ -46,6 +48,7 @@ Rama: `feature/atareao-plugin-rewrites`
 - **RED**: escenarios 2, 3, 4 y 8 del spec `plugin-core`: `/tutorial/<slug>/3/` → 301 al capítulo; `/podcast/temporada/2/` → archivo con `season=2`; `/podcast/42/` → 301 al permalink; `%tutorial_slug%` resuelve.
 - **GREEN**: `src/rewrites.rs` con tags/rules/redirects.
 - **REFACTOR** + verificación de que no hay regex inválidas (error case del spec).
+- **Criterio de salida**: además de los escenarios anteriores, `GET /tutoriales/` y `GET /aplicaciones/` responden 200 con su archivo y el link de archivo devuelve esos slugs; revisar `map_meta_cap` (hoy `true` en S0) para que solo `tutorial` lo active, igual que el legacy.
 
 ### S3 — Meta boxes + REST fields + Block Bindings (T2.5–T2.6)
 Rama: `feature/atareao-plugin-meta`
