@@ -52,6 +52,13 @@ pub struct PostTypeDef {
     pub hierarchical: bool,
     /// Whether the post type exposes a date archive.
     pub has_archive: bool,
+    /// Slug of the archive when it differs from the permalink base
+    /// (WordPress's `has_archive` string form); `None` derives it from
+    /// `rewrite_slug` or `name`.
+    pub archive_slug: Option<String>,
+    /// Whether generic capabilities map to their meta capabilities
+    /// (WordPress: `false` by default for custom post types).
+    pub map_meta_cap: bool,
     /// Public query variable; `None` is WordPress's `false`.
     pub query_var: Option<String>,
     /// Rewrite slug for permalinks and archives; `None` uses `name`.
@@ -78,6 +85,8 @@ impl PostTypeDef {
             exclude_from_search: false,
             hierarchical: false,
             has_archive: false,
+            archive_slug: None,
+            map_meta_cap: false,
             query_var: None,
             rewrite_slug: None,
             rest_base: Some(plural.clone()),
@@ -404,6 +413,22 @@ mod tests {
             def.capability_type,
             ("tutorial".to_owned(), "tutorials".to_owned())
         );
+    }
+
+    #[test]
+    fn post_type_new_defaults_archive_slug_and_map_meta_cap() {
+        let def = PostTypeDef::new("tutorial").unwrap();
+        assert_eq!(def.archive_slug, None);
+        assert!(!def.map_meta_cap);
+    }
+
+    #[test]
+    fn post_type_keeps_explicit_archive_slug_and_map_meta_cap() {
+        let mut def = PostTypeDef::new("tutorial").unwrap();
+        def.archive_slug = Some("tutoriales".to_owned());
+        def.map_meta_cap = true;
+        assert_eq!(def.archive_slug.as_deref(), Some("tutoriales"));
+        assert!(def.map_meta_cap);
     }
 
     #[test]

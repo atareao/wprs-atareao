@@ -102,6 +102,17 @@ pub enum ContentInstallError {
         /// The conflicting key.
         name: String,
     },
+    /// A post type declares an `archive_slug` without `has_archive`.
+    ArchiveSlugWithoutArchive {
+        /// The post type declaring the slug.
+        name: String,
+    },
+    /// Two post types produce the same archive base, or one shadows a built-in
+    /// post type name.
+    DuplicateArchiveSlug {
+        /// The duplicated archive base.
+        slug: String,
+    },
 }
 
 impl fmt::Display for ContentInstallError {
@@ -115,6 +126,15 @@ impl fmt::Display for ContentInstallError {
                     "{name:?} conflicts with a built-in post type or taxonomy"
                 )
             }
+            Self::ArchiveSlugWithoutArchive { name } => {
+                write!(
+                    f,
+                    "post type {name:?} declares an archive slug without has_archive"
+                )
+            }
+            Self::DuplicateArchiveSlug { slug } => {
+                write!(f, "archive slug {slug:?} is already in use")
+            }
         }
     }
 }
@@ -124,6 +144,10 @@ impl std::error::Error for ContentInstallError {}
 /// Dynamic post types and taxonomies installed once at boot.
 struct ExtraRegistry {
     post_types: Vec<PostType>,
+    /// The declarative definitions behind [`Self::post_types`]. The rewrite and
+    /// permalink layers need `rewrite_slug`/`archive_slug`, which the compact
+    /// [`PostType`] table does not carry.
+    post_type_defs: Vec<post_defs::PostTypeDef>,
     taxonomies: Vec<Taxonomy>,
 }
 
@@ -135,11 +159,20 @@ fn leak(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
 }
 
+/// WordPress's archive base for a CPT: the explicit `archive_slug`, else the
+/// permalink base (`rewrite_slug` or the type name).
+fn archive_base(def: &post_defs::PostTypeDef) -> String {
+    def.archive_slug
+        .clone()
+        .or_else(|| def.rewrite_slug.clone())
+        .unwrap_or_else(|| def.name.clone())
+}
+
 /// Installs the post types and taxonomies contributed by plugins. Called once
 /// at boot; later calls fail with [`ContentInstallError::AlreadyInstalled`].
 ///
-/// Validation (builtin conflicts, then duplicates) runs before the
-/// already-installed check, so a bad batch is still reported after boot.
+/// Validation (builtin conflicts, archive bases, then duplicates) runs before
+/// the already-installed check, so a bad batch is still reported after boot.
 pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInstallError> {
     for def in &defs.post_types {
         if POST_TYPES.iter().any(|t| t.name == def.name.as_str()) {
@@ -154,6 +187,24 @@ pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInsta
                 name: def.name.clone(),
             });
         }
+    }
+    // A CPT's archive lives at `archive_base` and only exists with
+    // `has_archive`; two types cannot share it, nor shadow a built-in name.
+    let mut archive_bases: Vec<String> = Vec::new();
+    for def in &defs.post_types {
+        if def.archive_slug.is_some() && !def.has_archive {
+            return Err(ContentInstallError::ArchiveSlugWithoutArchive {
+                name: def.name.clone(),
+            });
+        }
+        if !def.has_archive {
+            continue;
+        }
+        let base = archive_base(def);
+        if POST_TYPES.iter().any(|t| t.name == base) || archive_bases.contains(&base) {
+            return Err(ContentInstallError::DuplicateArchiveSlug { slug: base });
+        }
+        archive_bases.push(base);
     }
     for (index, def) in defs.post_types.iter().enumerate() {
         if defs.post_types[..index]
@@ -219,6 +270,7 @@ pub fn install_content(defs: &post_defs::ContentDefs) -> Result<(), ContentInsta
     EXTRA
         .set(ExtraRegistry {
             post_types,
+            post_type_defs: defs.post_types.clone(),
             taxonomies,
         })
         .map_err(|_| ContentInstallError::AlreadyInstalled)
@@ -232,6 +284,26 @@ pub fn all_post_types() -> impl Iterator<Item = &'static PostType> {
             .into_iter()
             .flat_map(|extra| extra.post_types.iter()),
     )
+}
+
+/// Declarative definitions of the post types installed from plugins, in
+/// registration order. Built-in types have no [`post_defs::PostTypeDef`].
+pub fn all_post_type_defs() -> impl Iterator<Item = &'static post_defs::PostTypeDef> {
+    EXTRA
+        .get()
+        .into_iter()
+        .flat_map(|extra| extra.post_type_defs.iter())
+}
+
+/// The installed definition for `name`, or `None` for a built-in or unknown
+/// post type. Used by the rewrite and permalink layers for `rewrite_slug` and
+/// `archive_slug`.
+pub fn post_type_def(name: &[u8]) -> Option<&'static post_defs::PostTypeDef> {
+    EXTRA
+        .get()?
+        .post_type_defs
+        .iter()
+        .find(|def| def.name.as_bytes() == name)
 }
 
 /// Built-in taxonomies followed by the ones installed from plugins.

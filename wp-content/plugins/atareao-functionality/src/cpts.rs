@@ -86,6 +86,9 @@ fn base(name: &str, label: &str) -> PostTypeDef {
         exclude_from_search: false,
         hierarchical: false,
         has_archive: false,
+        // S2.0 model fields; the plugin's rewrite/archive tuning is S2.1.
+        archive_slug: None,
+        map_meta_cap: false,
         query_var: Some(name.to_owned()),
         rewrite_slug: None,
         // The legacy site does not set `rest_base`, so WordPress exposes the

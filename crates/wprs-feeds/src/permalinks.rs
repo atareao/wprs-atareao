@@ -254,6 +254,41 @@ pub fn get_permalink_leavename<C: FeedContext>(
     }
 }
 
+/// `get_post_permalink` for a plugin-declared post type: the extra permastruct
+/// registered for it, with only the type's own tag replaced. Tags belonging to
+/// another plugin (`%tutorial_slug%`) are left for the `post_type_link` filter.
+fn custom_post_type_link<C: FeedContext>(
+    ctx: &mut C,
+    post: &Row,
+    leavename: bool,
+    structure: &[u8],
+) -> Result<Option<Vec<u8>>, FeedError> {
+    if structure.is_empty() {
+        return Ok(None);
+    }
+    let post_type = s(post, "post_type");
+    let Some(def) = wprs_model::registry::post_type_def(&post_type) else {
+        return Ok(None);
+    };
+    let rw = rewrite(ctx)?;
+    let Some(template) = rw.extra_permastruct(&def.name) else {
+        return Ok(None);
+    };
+    let slug = if wprs_model::registry::post_type(&post_type).is_some_and(|o| o.hierarchical) {
+        get_page_uri(ctx, post)?
+    } else {
+        s(post, "post_name")
+    };
+    let path = if leavename {
+        template.to_string()
+    } else {
+        let token = format!("%{}%", def.name);
+        template.replace(&token, &String::from_utf8_lossy(&slug))
+    };
+    let link = home(ctx, path.as_bytes())?;
+    user_trailingslashit(ctx, link, "single").map(Some)
+}
+
 fn get_post_link_leavename<C: FeedContext>(
     ctx: &mut C,
     post: &Row,
@@ -264,7 +299,21 @@ fn get_post_link_leavename<C: FeedContext>(
     let structure = filter_lazy(ctx, "pre_post_link", structure, || {
         [crate::content::post_value(post), Value::Bool(leavename)]
     })?;
-    let link = if !structure.is_empty() && !force_plain(ctx, post)? {
+    let force_plain = if structure.is_empty() {
+        true
+    } else {
+        force_plain(ctx, post)?
+    };
+    if !force_plain && let Some(link) = custom_post_type_link(ctx, post, leavename, &structure)? {
+        return filter_lazy(ctx, "post_type_link", link, || {
+            [
+                crate::content::post_value(post),
+                Value::Bool(false),
+                Value::Bool(false),
+            ]
+        });
+    }
+    let link = if !structure.is_empty() && !force_plain {
         let tpl = String::from_utf8_lossy(&structure).into_owned();
         let mut category = Vec::new();
         if tpl.contains("%category%") {
@@ -1129,7 +1178,28 @@ pub fn get_post_type_archive_link<C: FeedContext>(
     if !object.has_archive {
         return Ok(None);
     }
-    unsupported("archives of custom post types")
+    let archive_base = match wprs_model::registry::post_type_def(post_type.as_bytes()) {
+        Some(def) => def
+            .archive_slug
+            .clone()
+            .or_else(|| def.rewrite_slug.clone())
+            .unwrap_or_else(|| def.name.clone()),
+        None => post_type.to_string(),
+    };
+    let rw = rewrite(ctx)?;
+    let link = if rw.using_permalinks() {
+        let path = user_trailingslashit(ctx, archive_base.into_bytes(), "post_type_archive")?;
+        home(ctx, &path)?
+    } else {
+        home(ctx, format!("?post_type={post_type}").as_bytes())?
+    };
+    filter(
+        ctx,
+        "post_type_archive_link",
+        link,
+        &[text(post_type.as_bytes())],
+    )
+    .map(Some)
 }
 
 /// get_post_type_archive_feed_link( $post_type, $feed ) for a non-empty `feed`.
@@ -1371,11 +1441,24 @@ pub fn get_edit_tag_link<C: FeedContext>(
     }
 }
 
-/// get_post_permalink( $post ) for the built-in post types, none of which
-/// registers an extra permastruct.
+/// get_post_permalink( $post ). Built-in types use their query-var form; a
+/// plugin-declared type uses the extra permastruct registered for it.
 pub fn get_post_permalink<C: FeedContext>(ctx: &mut C, post: &Row) -> Result<Vec<u8>, FeedError> {
     let force_plain = force_plain(ctx, post)?;
     let post_type = s(post, "post_type");
+    let structure = option_bytes(ctx, "permalink_structure")?;
+    if !force_plain && let Some(link) = custom_post_type_link(ctx, post, false, &structure)? {
+        return filter(
+            ctx,
+            "post_type_link",
+            link,
+            &[
+                crate::content::post_value(post),
+                Value::Bool(false),
+                Value::Bool(false),
+            ],
+        );
+    }
     // An unregistered type reads null properties: not hierarchical, no query var.
     let object = wprs_model::registry::post_type(&post_type);
     let slug = if object.is_some_and(|o| o.hierarchical) {

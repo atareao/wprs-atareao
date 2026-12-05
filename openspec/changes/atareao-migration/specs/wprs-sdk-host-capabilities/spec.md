@@ -51,7 +51,7 @@ pub trait ThemeContext: /* bounds existentes */ {
 - **R1**: un plugin puede redirigir desde `request`, `parse_request` o `template_redirect`; si lo hace antes de la query principal, la query no se ejecuta.
 - **R2**: `status` fuera de `300..=399` o `url` vacía es no-op y la petición continúa.
 - **R3**: dos redirects en la misma petición: gana el primero.
-- **R4**: los filtros `wp_redirect` y `wp_redirect_status` se aplican (un plugin puede reescribir `Location` y el status).
+- **R4**: se aplican `wp_redirect` y `wp_redirect_status` con la política del core: el status puede cambiarse, pero un `wp_redirect` que altere la `Location` se rechaza con error de sanitización (igual que `redirect_canonical` hoy), no se sirve.
 - **R5**: `host_query_posts` nunca devuelve borradores, privados ni posts de otro tipo.
 - **R6**: las tres firmas nuevas tienen default, de modo que `Ctx` mock de los tests del SDK compila sin cambios.
 

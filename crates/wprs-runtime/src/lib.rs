@@ -364,7 +364,7 @@ pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result
         .map_err(|error| format!("content definitions: {error}"))?;
     wprs_model::registry::install_content(&defs).map_err(|error| format!("registry: {error}"))?;
     wprs_rest::install_content_types(&defs).map_err(|error| format!("rest: {error}"))?;
-    let pairs: Vec<(String, String, String)> = defs
+    let pairs: Vec<(String, String, String, bool)> = defs
         .post_types
         .iter()
         .map(|def| {
@@ -372,10 +372,11 @@ pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result
                 def.name.clone(),
                 def.capability_type.0.clone(),
                 def.capability_type.1.clone(),
+                def.map_meta_cap,
             )
         })
         .collect();
-    wprs_auth::capabilities::install_capability_map(&pairs)
+    wprs_auth::capabilities::install_capability_map_with_flags(&pairs)
         .map_err(|error| format!("auth: {error}"))?;
     Ok(())
 }
@@ -407,6 +408,9 @@ pub struct Ctx {
     smilies: wprs_formatting::smilies::SmiliesState,
     render: wprs_blocks::render::RenderState,
     pub feed: wprs_feeds::FeedState,
+    /// Redirect que un plugin pidió con `host_redirect`; lo consume el front
+    /// controller o `template_redirect`.
+    pending_redirect: Option<(Vec<u8>, u16)>,
     theme: wprs_theme::ThemeState,
     pub request_uri: Vec<u8>,
     pub request_host: Vec<u8>,
@@ -517,6 +521,7 @@ impl Ctx {
             smilies: Default::default(),
             render: Default::default(),
             feed: Default::default(),
+            pending_redirect: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -636,6 +641,7 @@ impl Ctx {
             smilies: Default::default(),
             render: Default::default(),
             feed: Default::default(),
+            pending_redirect: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -2199,6 +2205,15 @@ impl wprs_sdk::ExtensionContext for Ctx {
     }
 }
 
+/// `host_redirect`'s queue rule: ignore empty URLs and statuses outside
+/// `300..=399`, and keep the first redirect once one is pending.
+fn queue_pending_redirect(slot: &mut Option<(Vec<u8>, u16)>, url: &str, status: u16) {
+    if url.is_empty() || !(300..=399).contains(&status) || slot.is_some() {
+        return;
+    }
+    *slot = Some((url.as_bytes().to_vec(), status));
+}
+
 impl wprs_sdk::PluginHost for Ctx {
     fn host_site_url(&mut self) -> String {
         login::site_url(self, "", None)
@@ -2395,6 +2410,76 @@ impl wprs_sdk::PluginHost for Ctx {
                 post_type: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_type"))
                     .into_owned(),
                 status: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_status"))
+                    .into_owned(),
+            });
+        }
+        out
+    }
+
+    fn host_redirect(&mut self, url: &str, status: u16) {
+        queue_pending_redirect(&mut self.pending_redirect, url, status);
+    }
+
+    fn host_query_posts(
+        &mut self,
+        query: &wprs_sdk::HostPostQuery,
+    ) -> Vec<wprs_sdk::HostPostSummary> {
+        let key = |name: &str| wprs_php::Key::from_bytes(name.as_bytes().to_vec());
+        let mut vars = wprs_php::PhpArray::new();
+        vars.insert(
+            key("post_type"),
+            wprs_php::Value::String(query.post_type.as_bytes().to_vec()),
+        );
+        if let Some(slug) = &query.slug {
+            vars.insert(
+                key("name"),
+                wprs_php::Value::String(slug.as_bytes().to_vec()),
+            );
+        }
+        if let Some(meta_key) = &query.meta_key {
+            vars.insert(
+                key("meta_key"),
+                wprs_php::Value::String(meta_key.as_bytes().to_vec()),
+            );
+        }
+        if let Some(meta_value) = &query.meta_value {
+            vars.insert(
+                key("meta_value"),
+                wprs_php::Value::String(meta_value.as_bytes().to_vec()),
+            );
+        }
+        if let Some(post_parent) = query.post_parent {
+            vars.insert(key("post_parent"), wprs_php::Value::Int(post_parent));
+        }
+        let limit = i64::try_from(query.limit.max(1)).unwrap_or(i64::MAX);
+        vars.insert(key("posts_per_page"), wprs_php::Value::Int(limit));
+        vars.insert(
+            key("post_status"),
+            wprs_php::Value::String(b"publish".to_vec()),
+        );
+        vars.insert(
+            key("orderby"),
+            wprs_php::Value::String(b"menu_order ID".to_vec()),
+        );
+        vars.insert(key("order"), wprs_php::Value::String(b"ASC".to_vec()));
+        let mut posts = wprs_query::wp_query::WpQuery::default();
+        if posts.query(self, vars).is_err() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(posts.posts.len());
+        for post in &posts.posts {
+            let id = wprs_query::wp_query::post_id(post);
+            let url = wprs_feeds::permalinks::get_post_permalink(self, post)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            out.push(wprs_sdk::HostPostSummary {
+                id,
+                title: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_title"))
+                    .into_owned(),
+                url,
+                post_type: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_type"))
+                    .into_owned(),
+                status: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_status"))
                     .into_owned(),
             });
         }
@@ -4014,5 +4099,19 @@ mod tests {
         assert!(revoke_super_admin_for(&mut ctx, 2).unwrap());
         assert!(!is_super_admin(&mut ctx, 2).unwrap());
         assert!(!user_can(&mut ctx, 2, b"manage_network", &[]).unwrap());
+    }
+
+    #[test]
+    fn host_redirect_keeps_the_first_valid_target() {
+        let mut pending: Option<(Vec<u8>, u16)> = None;
+        crate::queue_pending_redirect(&mut pending, "", 301);
+        assert_eq!(pending, None, "an empty URL is a no-op");
+
+        crate::queue_pending_redirect(&mut pending, "/not-a-redirect/", 200);
+        assert_eq!(pending, None, "a status outside 300..=399 is a no-op");
+
+        crate::queue_pending_redirect(&mut pending, "/first/", 301);
+        crate::queue_pending_redirect(&mut pending, "/second/", 302);
+        assert_eq!(pending, Some((b"/first/".to_vec(), 301)));
     }
 }

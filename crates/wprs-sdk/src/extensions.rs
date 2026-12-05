@@ -427,6 +427,21 @@ pub struct HostPostSummary {
     pub status: String,
 }
 
+/// Filter for [`PluginHost::host_query_posts`].
+///
+/// `limit` of `0` means one post. Unset fields are ignored, so a query with
+/// only `post_type` lists that type's published posts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostPostQuery {
+    pub post_type: String,
+    pub slug: Option<String>,
+    pub meta_key: Option<String>,
+    pub meta_value: Option<String>,
+    pub post_parent: Option<i64>,
+    /// `0` equivale a `1`.
+    pub limit: usize,
+}
+
 /// Standard host capability surface implemented by the WPRS runtime
 /// (`wprs-runtime::Ctx`) and mock test contexts. Compiled plugins depend only
 /// on `wprs-sdk::PluginHost` instead of wiring custom traits into `main.rs`.
@@ -467,6 +482,15 @@ pub trait PluginHost:
         None
     }
     fn host_list_posts(&mut self, _limit: usize) -> Vec<HostPostSummary> {
+        Vec::new()
+    }
+    /// Termina la petición con `status` (300..=399) hacia `url`.
+    ///
+    /// Un `url` vacío o un `status` fuera de rango es un no-op. Si ya hay un
+    /// redirect pendiente, la primera llamada gana.
+    fn host_redirect(&mut self, _url: &str, _status: u16) {}
+    /// Posts publicados que cumplen el filtro, con su permalink.
+    fn host_query_posts(&mut self, _query: &HostPostQuery) -> Vec<HostPostSummary> {
         Vec::new()
     }
     fn host_theme_json_dirs(&mut self) -> Vec<PathBuf> {

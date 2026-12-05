@@ -368,6 +368,20 @@ impl Rewrite {
                 rw.add_permastruct(name, &format!("{slug}/%{name}%"), with_front, ep_mask);
             }
             rw.add_permastruct("post_format", "type/%post_format%", true, 0);
+            // Plugin-declared post types: `register_post_type` adds a rewrite
+            // tag for the type name and a single permastruct with the type's
+            // rewrite base (`with_front = false`).
+            for def in wprs_model::registry::all_post_type_defs() {
+                let base = def.rewrite_slug.as_deref().unwrap_or(&def.name);
+                let tag = format!("%{}%", def.name);
+                rw.add_tag(&tag, "([^/]+)", &format!("{}=", def.name));
+                rw.add_permastruct(
+                    &def.name,
+                    &format!("{base}/{tag}"),
+                    false,
+                    EP_PERMALINK | EP_PAGES,
+                );
+            }
             // WP_Sitemaps::register_rewrites.
             rw.add_tag("%sitemap%", "([^?]+)", "sitemap=");
             rw.add_tag("%sitemap-subtype%", "([^?]+)", "sitemap-subtype=");
@@ -836,6 +850,42 @@ impl Rewrite {
         out
     }
 
+    /// Archive rules for plugin-declared post types with `has_archive`, as
+    /// `add_rewrite_rule( ..., 'top' )` registers them: before the page rules
+    /// and after the built-in permastructs. Plugin `extra_rules_top` still
+    /// precedes them because they are merged later.
+    fn custom_post_type_archive_rules(&self) -> Rules {
+        let mut rules = Rules::default();
+        for def in wprs_model::registry::all_post_type_defs() {
+            if !def.has_archive {
+                continue;
+            }
+            let archive_base = def
+                .archive_slug
+                .as_deref()
+                .or(def.rewrite_slug.as_deref())
+                .unwrap_or(&def.name);
+            let name = &def.name;
+            rules.set(
+                format!("{archive_base}/?$"),
+                format!("{}?post_type={name}", self.index),
+            );
+            rules.set(
+                format!("{archive_base}/page/?([0-9]{{1,}})/?$"),
+                format!("{}?post_type={name}&paged=$matches[1]", self.index),
+            );
+            rules.set(
+                format!("{archive_base}/feed/(feed|rdf|rss|rss2|atom)/?$"),
+                format!("{}?post_type={name}&feed=$matches[1]", self.index),
+            );
+            rules.set(
+                format!("{archive_base}/(feed|rdf|rss|rss2|atom)/?$"),
+                format!("{}?post_type={name}&feed=$matches[1]", self.index),
+            );
+        }
+        rules
+    }
+
     /// WP_Rewrite::rewrite_rules without callbacks on its filters.
     pub fn rewrite_rules(&self) -> Rules {
         let unfiltered: Result<Rules, std::convert::Infallible> =
@@ -1011,6 +1061,14 @@ impl Rewrite {
             top.merge(r);
         }
         rules.merge(top);
+        // Dynamic post type archives: after the built-in permastructs and
+        // before the page rules. An existing key (plugin `extra_rules_top`)
+        // keeps its value.
+        for (key, value) in self.custom_post_type_archive_rules().0 {
+            if !rules.0.iter().any(|(existing, _)| existing == &key) {
+                rules.0.push((key, value));
+            }
+        }
         for part in [
             robots,
             favicon,

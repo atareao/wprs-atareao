@@ -23,16 +23,49 @@ pub fn redirect_response<C: crate::ThemeContext>(
     main: &WpQuery,
     target: &[u8],
 ) -> Result<Option<Response>, ThemeError> {
+    redirect_response_with_status(ctx, Some(main), target, 301)
+}
+
+/// The default HTML `Content-Type` header (`blog_charset` / `html_type`).
+fn html_content_type<C: crate::ThemeContext>(ctx: &mut C) -> Result<(String, String), ThemeError> {
+    let charset = string(wprs_options::get(ctx, "blog_charset", None)?)?;
+    let mime = string(wprs_options::get(ctx, "html_type", None)?)?;
+    Ok((
+        "Content-Type".into(),
+        format!(
+            "{}; charset={}",
+            String::from_utf8_lossy(&mime),
+            String::from_utf8_lossy(&charset)
+        ),
+    ))
+}
+
+/// wp_redirect() with `status`, for a redirect a plugin requested.
+///
+/// `main: None` skips the header logic tied to the main query (feed
+/// Content-Type, 404/login no-cache headers) and sends the default HTML
+/// Content-Type. An input `status` outside `300..=399` is a no-op (`Ok(None)`)
+/// so the request continues; a `wp_redirect` or `wp_redirect_status` filter
+/// that yields an unusable Location or status is refused.
+pub fn redirect_response_with_status<C: crate::ThemeContext>(
+    ctx: &mut C,
+    main: Option<&WpQuery>,
+    target: &[u8],
+    status: u16,
+) -> Result<Option<Response>, ThemeError> {
+    if !(300..=399).contains(&status) {
+        return Ok(None);
+    }
     let location = string(apply_filters(
         ctx,
         "wp_redirect",
         text(target),
-        &[Value::Int(301)],
+        &[Value::Int(i64::from(status))],
     ))?;
     let status = apply_filters(
         ctx,
         "wp_redirect_status",
-        Value::Int(301),
+        Value::Int(i64::from(status)),
         &[text(&location)],
     )
     .to_int();
@@ -48,42 +81,36 @@ pub fn redirect_response<C: crate::ThemeContext>(
             "filtered redirect sanitization/status".into(),
         ));
     }
-    // WP::send_headers ran before template_redirect: a feed request already
-    // carries the feed Content-Type, Last-Modified and ETag.
-    let mut headers: Vec<(String, String)> =
-        match wprs_feeds::rss2::send_headers_feed(ctx, &main.vars)
-            .map_err(|error| ThemeError::Unsupported(error.to_string()))?
-        {
-            Some(feed_headers) => feed_headers,
-            None => {
-                let charset = string(wprs_options::get(ctx, "blog_charset", None)?)?;
-                let mime = string(wprs_options::get(ctx, "html_type", None)?)?;
-                vec![(
-                    "Content-Type".into(),
-                    format!(
-                        "{}; charset={}",
-                        String::from_utf8_lossy(&mime),
-                        String::from_utf8_lossy(&charset)
-                    ),
-                )]
+    let mut headers: Vec<(String, String)> = match main {
+        Some(main) => {
+            // WP::send_headers ran before template_redirect: a feed request
+            // already carries the feed Content-Type, Last-Modified and ETag.
+            let mut headers: Vec<(String, String)> =
+                match wprs_feeds::rss2::send_headers_feed(ctx, &main.vars)
+                    .map_err(|error| ThemeError::Unsupported(error.to_string()))?
+                {
+                    Some(feed_headers) => feed_headers,
+                    None => vec![html_content_type(ctx)?],
+                };
+            // WP::send_headers ran before template_redirect: nocache for the
+            // 404s WP::handle_404 sent, for logged-in viewers and for a
+            // singular post that has a password.
+            let protected_singular = main.flags.is_singular
+                && !main.flags.is_404
+                && main.posts.first().is_some_and(|post| {
+                    !wprs_feeds::content::field(post, "post_password").is_empty()
+                });
+            if ctx.theme_state().sent_404 || ctx.current_user_id() != 0 || protected_singular {
+                headers.push(("Expires".into(), "Wed, 11 Jan 1984 05:00:00 GMT".into()));
+                headers.push((
+                    "Cache-Control".into(),
+                    "no-cache, must-revalidate, max-age=0, no-store, private".into(),
+                ));
             }
-        };
-    // WP::send_headers ran before template_redirect: nocache for the 404s
-    // WP::handle_404 sent, for logged-in viewers and for a singular post that
-    // has a password.
-    let protected_singular = main.flags.is_singular
-        && !main.flags.is_404
-        && main
-            .posts
-            .first()
-            .is_some_and(|post| !wprs_feeds::content::field(post, "post_password").is_empty());
-    if ctx.theme_state().sent_404 || ctx.current_user_id() != 0 || protected_singular {
-        headers.push(("Expires".into(), "Wed, 11 Jan 1984 05:00:00 GMT".into()));
-        headers.push((
-            "Cache-Control".into(),
-            "no-cache, must-revalidate, max-age=0, no-store, private".into(),
-        ));
-    }
+            headers
+        }
+        None => vec![html_content_type(ctx)?],
+    };
     headers.push((
         "Location".into(),
         String::from_utf8_lossy(&location).into_owned(),
@@ -138,4 +165,107 @@ fn sanitize_redirect_keeps(location: &[u8]) -> bool {
     }) && !location
         .windows(3)
         .any(|w| w[0] == b'%' && w[1] == b'0' && matches!(w[2], b'd' | b'D' | b'a' | b'A'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wprs_hooks::Callback;
+    use wprs_php::Value;
+
+    use super::redirect_response_with_status;
+    use crate::test_support::MockThemeCtx;
+
+    fn header<'a>(response: &'a wprs_feeds::Response, name: &str) -> Option<&'a str> {
+        response
+            .headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn default_take_pending_redirect_is_none() {
+        use crate::ThemeContext;
+
+        let mut ctx = MockThemeCtx::new();
+        assert_eq!(ctx.take_pending_redirect(), None);
+    }
+
+    #[test]
+    fn redirect_without_main_query_answers_301_with_html_content_type() {
+        let mut ctx = MockThemeCtx::new();
+        let response =
+            redirect_response_with_status(&mut ctx, None, b"/tutorial/linux-basico/3/", 301)
+                .expect("redirect accepted")
+                .expect("redirect returned");
+
+        assert_eq!(response.status, 301);
+        assert_eq!(
+            header(&response, "Location"),
+            Some("/tutorial/linux-basico/3/")
+        );
+        assert_eq!(
+            header(&response, "Content-Type"),
+            Some("text/html; charset=UTF-8")
+        );
+        assert!(response.body.is_empty());
+    }
+
+    #[test]
+    fn redirect_with_invalid_input_status_continues_the_request() {
+        let mut ctx = MockThemeCtx::new();
+        assert!(
+            redirect_response_with_status(&mut ctx, None, b"/somewhere/", 200)
+                .expect("invalid status is a no-op, not an error")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn redirect_with_empty_location_continues_the_request() {
+        let mut ctx = MockThemeCtx::new();
+        assert!(
+            redirect_response_with_status(&mut ctx, None, b"", 301)
+                .expect("empty location is a no-op, not an error")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn redirect_with_newline_in_filtered_location_is_refused() {
+        let mut ctx = MockThemeCtx::new();
+        ctx.hooks.add(
+            "wp_redirect",
+            "test",
+            10,
+            Callback {
+                accepted_args: 2,
+                function: Arc::new(|_ctx: &mut MockThemeCtx, _args: &[Value]| {
+                    Value::String(b"/bad\nLocation/".to_vec())
+                }),
+            },
+        );
+        assert!(redirect_response_with_status(&mut ctx, None, b"/somewhere/", 301).is_err());
+    }
+
+    #[test]
+    fn wp_redirect_status_filter_can_select_302() {
+        let mut ctx = MockThemeCtx::new();
+        ctx.hooks.add(
+            "wp_redirect_status",
+            "test",
+            10,
+            Callback {
+                accepted_args: 2,
+                function: Arc::new(|_ctx: &mut MockThemeCtx, _args: &[Value]| Value::Int(302)),
+            },
+        );
+        let response = redirect_response_with_status(&mut ctx, None, b"/somewhere/", 301)
+            .expect("redirect accepted")
+            .expect("redirect returned");
+        assert_eq!(response.status, 302);
+        assert_eq!(header(&response, "Location"), Some("/somewhere/"));
+    }
 }
