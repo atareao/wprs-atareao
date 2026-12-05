@@ -12,6 +12,16 @@
 //! - `/podcast/temporada/<n>/` filters the podcast archive by the `season`
 //!   post meta.
 //!
+//! The `capitulo` permastruct itself is derived by the core from
+//! `PostTypeDef::rewrite_slug` (`tutorial/%tutorial_slug%`); this module only
+//! contributes the `%tutorial_slug%` tag and the `post_type_link` filter that
+//! resolves it.
+//!
+//! A chapter whose slug is numeric is **not servable** with this URL map: its
+//! canonical URL `/tutorial/<slug>/<n>/` is the same shape as the numeric
+//! redirect rule, so redirecting to it would loop. [`redirect_chapter`] leaves
+//! such requests untouched instead of emitting a self-referencing 301.
+//!
 //! See `openspec/changes/atareao-migration/specs/plugin-rewrites/spec.md`.
 
 use crate::AtareaoContext;
@@ -20,7 +30,6 @@ use wprs_sdk::HostPostQuery;
 use wprs_sdk::HostPostSummary;
 use wprs_sdk::hooks::{FilterHook, add_filter_with_args};
 use wprs_sdk::php::{Key, PhpArray, Value};
-use wprs_sdk::query::rewrite::{EP_PAGES, EP_PERMALINK};
 
 /// Meta key holding the tutorial ID a chapter belongs to.
 const TUTORIAL_ID_META: &str = "tutorial-id";
@@ -40,17 +49,15 @@ const TUTORIAL_SLUG_TAG: &str = "%tutorial_slug%";
 /// registry for the lifetime of the request.
 pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
     cx.register_rewrite_tag(TUTORIAL_SLUG_TAG, "([^/]+)", "tutorial_slug=");
+    // `tutorial_slug` is produced by the chapter rule and consumed by
+    // `redirect_chapter`; `parse_request` drops values for unregistered vars.
+    cx.register_query_var("tutorial_slug");
     cx.register_query_var("chapter");
     cx.register_query_var("episode_number");
     cx.register_query_var("season");
 
-    // The real permalink of a chapter, resolved by the `post_type_link` filter.
-    cx.register_permastruct(
-        "capitulo",
-        "tutorial/%tutorial_slug%/%capitulo%",
-        false,
-        EP_PERMALINK | EP_PAGES,
-    );
+    // The `capitulo` permastruct is derived by the core from
+    // `PostTypeDef::rewrite_slug`; registering it here would duplicate it.
 
     // Numeric chapter and episode URLs, plus the season archive. Registered
     // `top` so the podcast season rule wins over `/podcast/<n>/`.
@@ -145,32 +152,38 @@ fn post_type_link<C: AtareaoContext>(cx: &mut C, link: String, args: &[Value]) -
     else {
         return link;
     };
-    let Some(tutorial_id) = tutorial_id_for(cx, properties, chapter_id) else {
-        return link;
-    };
-    let Some(slug) = cx
-        .host_post_summary(tutorial_id)
-        .map(|summary| summary.slug)
-        .filter(|slug| !slug.is_empty())
-    else {
+    let Some(slug) = tutorial_slug_for(cx, properties, chapter_id) else {
         return link;
     };
 
     chapter_permalink(&link, Some(&slug))
 }
 
-/// Resolve the chapter's tutorial from meta `tutorial-id`, then `post_parent`.
-fn tutorial_id_for<C: AtareaoContext>(
+/// Resolve the chapter's tutorial slug from meta `tutorial-id`, then
+/// `post_parent`.
+///
+/// Candidates that are not a `tutorial` (for example a page id stored in the
+/// meta) are skipped, so the tag is only resolved against a real tutorial.
+fn tutorial_slug_for<C: AtareaoContext>(
     cx: &mut C,
     properties: &PhpArray,
     chapter_id: i64,
-) -> Option<i64> {
-    cx.host_get_post_meta(chapter_id, TUTORIAL_ID_META)
+) -> Option<String> {
+    let meta_id = cx
+        .host_get_post_meta(chapter_id, TUTORIAL_ID_META)
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    let parent_id = property_text(properties, "post_parent")
         .and_then(|value| value.trim().parse::<i64>().ok())
-        .or_else(|| {
-            property_text(properties, "post_parent")
-                .and_then(|value| value.trim().parse::<i64>().ok())
-        })
+        .filter(|id| *id > 0);
+    for id in [meta_id, parent_id].into_iter().flatten() {
+        if let Some(summary) = cx.host_post_summary(id)
+            && summary.post_type == TUTORIAL
+            && !summary.slug.is_empty()
+        {
+            return Some(summary.slug);
+        }
+    }
+    None
 }
 
 /// Upper bound for the meta-only fallback.
@@ -184,6 +197,9 @@ fn tutorial_id_for<C: AtareaoContext>(
 const CHAPTER_FALLBACK_LIMIT: usize = 200;
 
 /// Redirect `/tutorial/<slug>/<n>/` to the matching chapter of that tutorial.
+///
+/// A chapter whose slug is numeric is skipped: its canonical URL has the same
+/// shape as this rule and would loop (see the module docs).
 fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: Option<&str>) {
     let Some(slug) = tutorial_slug.filter(|slug| !slug.is_empty()) else {
         return;
@@ -198,9 +214,8 @@ fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: O
         return;
     };
 
-    // Precise lookup: restrict the ambiguous chapter number to the tutorial's
-    // children. The meta check guards against a `post_parent` that encodes a
-    // different relation.
+    // Precise lookup: `post_parent` narrows the chapter number to this
+    // tutorial in SQL, so the first row is already the right chapter.
     let precise = cx.host_query_posts(&HostPostQuery {
         post_type: CAPITULO.to_owned(),
         meta_key: Some(CHAPTER_NUMBER_META.to_owned()),
@@ -209,15 +224,13 @@ fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: O
         limit: 0,
         ..HostPostQuery::default()
     });
-    let precise = precise
-        .into_iter()
-        .find(|chapter| chapter_tutorial_id(cx, chapter.id) == Some(tutorial.id));
-    if let Some(chapter) = precise {
-        redirect_to(cx, Some(&chapter));
+    if let Some(chapter) = precise.first() {
+        redirect_chapter_to(cx, chapter);
         return;
     }
 
-    // Fallback for chapters without `post_parent`.
+    // Fallback for chapters without `post_parent`: the meta-only query is
+    // ambiguous across tutorials, so filter by the chapter's `tutorial-id`.
     let chapters = cx.host_query_posts(&HostPostQuery {
         post_type: CAPITULO.to_owned(),
         meta_key: Some(CHAPTER_NUMBER_META.to_owned()),
@@ -229,7 +242,17 @@ fn redirect_chapter<C: AtareaoContext>(cx: &mut C, number: i64, tutorial_slug: O
         .into_iter()
         .find(|chapter| chapter_tutorial_id(cx, chapter.id) == Some(tutorial.id));
 
-    redirect_to(cx, chapter.as_ref());
+    if let Some(chapter) = chapter.as_ref() {
+        redirect_chapter_to(cx, chapter);
+    }
+}
+
+/// Emit the chapter redirect unless its numeric slug would re-match the rule.
+fn redirect_chapter_to<C: AtareaoContext>(cx: &mut C, chapter: &HostPostSummary) {
+    if chapter.slug.parse::<i64>().is_ok() {
+        return;
+    }
+    redirect_to(cx, Some(chapter));
 }
 
 /// Redirect `/podcast/<n>/` to the matching episode.
@@ -301,6 +324,7 @@ mod tests {
     use crate::test_support::{MockPost, TestCtx};
     use wprs_sdk::ExtensionContext;
     use wprs_sdk::hooks::apply_filters;
+    use wprs_sdk::query::wp::{Request, Wp};
 
     fn vars(pairs: &[(&str, &str)]) -> PhpArray {
         let mut array = PhpArray::new();
@@ -315,9 +339,13 @@ mod tests {
     }
 
     fn wp_post(id: i64, post_type: &str, parent: i64) -> Value {
+        wp_post_with_id_key(id, "ID", post_type, parent)
+    }
+
+    fn wp_post_with_id_key(id: i64, id_key: &str, post_type: &str, parent: i64) -> Value {
         let mut properties = PhpArray::new();
         properties.insert(
-            Key::from_bytes(b"ID".to_vec()),
+            Key::from_bytes(id_key.as_bytes().to_vec()),
             Value::String(id.to_string().into_bytes()),
         );
         properties.insert(
@@ -334,13 +362,22 @@ mod tests {
         }
     }
 
-    fn apply_post_type_link(cx: &mut TestCtx, link: &str, post: Value) -> String {
+    fn apply_post_type_link_with(
+        cx: &mut TestCtx,
+        link: &str,
+        post: Value,
+        leavename: bool,
+    ) -> String {
         apply_filters(
             cx,
             FilterHook::<String>::new("post_type_link"),
             link.to_owned(),
-            &[post, Value::Bool(false), Value::Bool(false)],
+            &[post, Value::Bool(leavename), Value::Bool(false)],
         )
+    }
+
+    fn apply_post_type_link(cx: &mut TestCtx, link: &str, post: Value) -> String {
+        apply_post_type_link_with(cx, link, post, false)
     }
 
     /// Tutorial 42 (`linux-basico`) plus its chapter 100 (`numero-capitulo=3`).
@@ -405,18 +442,12 @@ mod tests {
             )]
         );
 
-        let permastruct = ext
-            .rewrite_extras
-            .permastructs
-            .iter()
-            .find(|(name, _, _, _)| name == "capitulo")
-            .expect("capitulo permastruct must be registered");
-        assert_eq!(permastruct.1, "tutorial/%tutorial_slug%/%capitulo%");
+        // The core derives the `capitulo` permastruct from `rewrite_slug`;
+        // registering it again from the plugin would duplicate the rules.
         assert!(
-            !permastruct.2,
-            "capitulo must not be prefixed with the front"
+            ext.rewrite_extras.permastructs.is_empty(),
+            "the plugin must not re-register the core-derived permastruct"
         );
-        assert_eq!(permastruct.3, EP_PERMALINK | EP_PAGES);
 
         // `set_rule` appends new regexes, so `extra_rules_top` keeps the
         // registration order: chapter, season archive, episode number.
@@ -444,7 +475,36 @@ mod tests {
             ]
         );
 
-        assert_eq!(ext.query_vars(), ["chapter", "episode_number", "season"]);
+        // `tutorial_slug` must be a registered query var: the chapter rule
+        // produces it and `parse_request` drops values for unknown vars.
+        assert_eq!(
+            ext.query_vars(),
+            ["tutorial_slug", "chapter", "episode_number", "season"]
+        );
+    }
+
+    #[test]
+    fn parse_request_keeps_the_tutorial_slug_query_var() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+
+        let get = PhpArray::new();
+        let post = PhpArray::new();
+        let request = Request {
+            get: &get,
+            post: &post,
+            path: "/tutorial/linux-basico/3/",
+            script: "index.php",
+        };
+        let mut wp = Wp::default();
+        assert!(matches!(wp.parse_request(&mut cx, &request), Ok(true)));
+
+        // The chapter rule matched and both of its vars survived the filter.
+        assert_eq!(var(&wp.query_vars, "chapter").as_deref(), Some("3"));
+        assert_eq!(
+            var(&wp.query_vars, "tutorial_slug").as_deref(),
+            Some("linux-basico")
+        );
     }
 
     #[test]
@@ -755,5 +815,259 @@ mod tests {
             link
         );
         assert_eq!(cx.query_count(), 0, "other post types need no lookup");
+    }
+
+    // A2: a chapter only linked by `post_parent` (no `tutorial-id` meta) must
+    // still resolve through the precise branch.
+    #[test]
+    fn on_request_resolves_a_parented_chapter_without_the_tutorial_id_meta() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            42,
+            "tutorial",
+            "linux-basico",
+            "http://example.com/tutorial/linux-basico/",
+        ));
+        cx.add_post(MockPost::new(
+            100,
+            "capitulo",
+            "capitulo-3",
+            "http://example.com/tutorial/linux-basico/capitulo-3/",
+        ));
+        cx.set_meta(100, CHAPTER_NUMBER_META, "3");
+        cx.links_parent(100, 42);
+        // Deliberately no `tutorial-id` meta: `post_parent` is the only link.
+
+        on_request(
+            &mut cx,
+            vars(&[("chapter", "3"), ("tutorial_slug", "linux-basico")]),
+        );
+
+        assert_eq!(
+            cx.redirect(),
+            Some(("http://example.com/tutorial/linux-basico/capitulo-3/", 301))
+        );
+    }
+
+    // A3: a numeric chapter slug would make the target re-match the numeric
+    // rule, so the filter must not redirect (and must not loop).
+    #[test]
+    fn on_request_does_not_loop_on_a_numeric_chapter_slug() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            42,
+            "tutorial",
+            "linux-basico",
+            "http://example.com/tutorial/linux-basico/",
+        ));
+        cx.add_post(MockPost::new(
+            100,
+            "capitulo",
+            "3",
+            "http://example.com/tutorial/linux-basico/3/",
+        ));
+        cx.set_meta(100, CHAPTER_NUMBER_META, "3");
+        cx.set_meta(100, TUTORIAL_ID_META, "42");
+
+        on_request(
+            &mut cx,
+            vars(&[("chapter", "3"), ("tutorial_slug", "linux-basico")]),
+        );
+
+        assert_eq!(cx.redirect(), None, "a numeric slug must not redirect");
+    }
+
+    // M4: a `tutorial-id` that points to a non-tutorial is ignored; the
+    // `post_parent` fallback still resolves the tutorial.
+    #[test]
+    fn post_type_link_falls_back_to_post_parent_when_the_meta_target_is_not_a_tutorial() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            42,
+            "tutorial",
+            "linux-basico",
+            "http://example.com/tutorial/linux-basico/",
+        ));
+        cx.add_post(MockPost::new(
+            500,
+            "page",
+            "acerca",
+            "http://example.com/acerca/",
+        ));
+        cx.set_meta(100, TUTORIAL_ID_META, "500");
+        register(&mut cx);
+
+        let link = apply_post_type_link(
+            &mut cx,
+            "http://example.com/tutorial/%tutorial_slug%/capitulo-3/",
+            wp_post(100, "capitulo", 42),
+        );
+
+        assert_eq!(link, "http://example.com/tutorial/linux-basico/capitulo-3/");
+    }
+
+    #[test]
+    fn post_type_link_keeps_the_tag_when_the_meta_target_is_not_a_tutorial() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            500,
+            "page",
+            "acerca",
+            "http://example.com/acerca/",
+        ));
+        cx.set_meta(100, TUTORIAL_ID_META, "500");
+        register(&mut cx);
+
+        let link = "http://example.com/tutorial/%tutorial_slug%/capitulo-3/";
+        assert_eq!(
+            apply_post_type_link(&mut cx, link, wp_post(100, "capitulo", 0)),
+            link
+        );
+    }
+
+    // M5: when several posts share `number`, the host query orders by
+    // `menu_order, ID` and `limit: 0` takes the first row. The mock has no
+    // `menu_order` column, so this pins the `ID` tie-break only.
+    #[test]
+    fn on_request_redirects_a_repeated_episode_number_to_the_first_by_id() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            200,
+            "podcast",
+            "episodio-a",
+            "http://example.com/podcast/episodio-a/",
+        ));
+        cx.add_post(MockPost::new(
+            300,
+            "podcast",
+            "episodio-b",
+            "http://example.com/podcast/episodio-b/",
+        ));
+        cx.set_meta(200, EPISODE_NUMBER_META, "42");
+        cx.set_meta(300, EPISODE_NUMBER_META, "42");
+
+        on_request(&mut cx, vars(&[("episode_number", "42")]));
+
+        assert_eq!(
+            cx.redirect(),
+            Some(("http://example.com/podcast/episodio-a/", 301))
+        );
+    }
+
+    // B7: the season rule requires digits, checked with the real matcher
+    // through `Wp::parse_request` rather than against the regex string.
+    #[test]
+    fn parse_request_matches_the_numeric_season_rule() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+
+        let get = PhpArray::new();
+        let post = PhpArray::new();
+        let request = Request {
+            get: &get,
+            post: &post,
+            path: "/podcast/temporada/2/",
+            script: "index.php",
+        };
+        let mut wp = Wp::default();
+        assert!(matches!(wp.parse_request(&mut cx, &request), Ok(true)));
+
+        assert_eq!(var(&wp.query_vars, "season").as_deref(), Some("2"));
+        assert_eq!(var(&wp.query_vars, "meta_value").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn parse_request_rejects_a_non_numeric_season() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+
+        let get = PhpArray::new();
+        let post = PhpArray::new();
+        let request = Request {
+            get: &get,
+            post: &post,
+            path: "/podcast/temporada/abc/",
+            script: "index.php",
+        };
+        let mut wp = Wp::default();
+        assert!(matches!(wp.parse_request(&mut cx, &request), Ok(true)));
+
+        assert!(
+            var(&wp.query_vars, "season").is_none(),
+            "the season rule must only match digits"
+        );
+    }
+
+    // B7: the mock only returns published posts.
+    #[test]
+    fn on_request_ignores_a_draft_chapter() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            42,
+            "tutorial",
+            "linux-basico",
+            "http://example.com/tutorial/linux-basico/",
+        ));
+        cx.add_post(
+            MockPost::new(
+                100,
+                "capitulo",
+                "capitulo-3",
+                "http://example.com/tutorial/linux-basico/borrador/",
+            )
+            .with_status("draft"),
+        );
+        cx.add_post(MockPost::new(
+            200,
+            "capitulo",
+            "capitulo-3",
+            "http://example.com/tutorial/linux-basico/capitulo-3/",
+        ));
+        cx.set_meta(100, CHAPTER_NUMBER_META, "3");
+        cx.set_meta(100, TUTORIAL_ID_META, "42");
+        cx.set_meta(200, CHAPTER_NUMBER_META, "3");
+        cx.set_meta(200, TUTORIAL_ID_META, "42");
+
+        on_request(
+            &mut cx,
+            vars(&[("chapter", "3"), ("tutorial_slug", "linux-basico")]),
+        );
+
+        assert_eq!(
+            cx.redirect(),
+            Some(("http://example.com/tutorial/linux-basico/capitulo-3/", 301)),
+            "the draft chapter must be skipped"
+        );
+    }
+
+    // B7: `leavename` links keep `%postname%`; only the tag is resolved.
+    #[test]
+    fn post_type_link_keeps_unresolved_placeholders_when_leavename_is_set() {
+        let mut cx = tutorial_with_chapter();
+        register(&mut cx);
+
+        let link = apply_post_type_link_with(
+            &mut cx,
+            "http://example.com/tutorial/%tutorial_slug%/%postname%/",
+            wp_post(100, "capitulo", 0),
+            true,
+        );
+
+        assert_eq!(link, "http://example.com/tutorial/linux-basico/%postname%/");
+    }
+
+    // B7: the raw `WP_Post` row uses `ID`, but a lowercase `id` also works.
+    #[test]
+    fn post_type_link_accepts_a_lowercase_id_property() {
+        let mut cx = tutorial_with_chapter();
+        register(&mut cx);
+
+        let link = apply_post_type_link(
+            &mut cx,
+            "http://example.com/tutorial/%tutorial_slug%/capitulo-3/",
+            wp_post_with_id_key(100, "id", "capitulo", 0),
+        );
+
+        assert_eq!(link, "http://example.com/tutorial/linux-basico/capitulo-3/");
     }
 }

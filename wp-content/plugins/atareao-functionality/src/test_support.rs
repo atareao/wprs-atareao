@@ -52,6 +52,12 @@ impl MockPost {
             parent: 0,
         }
     }
+
+    /// Override the `post_status`.
+    pub(crate) fn with_status(mut self, status: &str) -> Self {
+        self.status = status.to_owned();
+        self
+    }
 }
 
 /// Minimal request context implementing every trait `AtareaoContext` needs.
@@ -254,6 +260,29 @@ impl OptionsWriteContext for TestCtx {
         _autoload: &[u8],
     ) -> Result<bool, OptionError> {
         Ok(true)
+    }
+}
+
+impl wprs_sdk::query::QueryContext for TestCtx {
+    fn plugin_rewrite_extras(
+        &mut self,
+    ) -> Option<&mut wprs_sdk::query::rewrite_functions::RewriteExtras> {
+        Some(&mut self.ext.rewrite_extras)
+    }
+    fn plugin_query_vars(&self) -> &[String] {
+        self.ext.query_vars()
+    }
+    fn query_column(&mut self, _sql: &str) -> Result<Vec<Vec<u8>>, wprs_sdk::query::QueryError> {
+        Ok(Vec::new())
+    }
+    fn query_rows(
+        &mut self,
+        _sql: &str,
+    ) -> Result<Vec<wprs_sdk::query::Row>, wprs_sdk::query::QueryError> {
+        Ok(Vec::new())
+    }
+    fn table_prefix(&self) -> String {
+        "wp_".into()
     }
 }
 

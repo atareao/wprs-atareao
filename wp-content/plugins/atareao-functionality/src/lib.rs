@@ -204,12 +204,18 @@ mod tests {
         assert!(errors.is_empty(), "load must not fail: {errors:?}");
 
         let ext = cx.extensions_ref();
-        assert_eq!(ext.query_vars(), ["chapter", "episode_number", "season"]);
+        assert_eq!(
+            ext.query_vars(),
+            ["tutorial_slug", "chapter", "episode_number", "season"]
+        );
+        // The core derives the `capitulo` permastruct from `rewrite_slug`; the
+        // plugin must not add a second copy.
+        assert!(ext.rewrite_extras.permastructs.is_empty());
         assert!(
             ext.rewrite_extras
-                .permastructs
+                .tags
                 .iter()
-                .any(|(name, _, _, _)| name == "capitulo")
+                .any(|(tag, _, _)| tag == "%tutorial_slug%")
         );
     }
 }
