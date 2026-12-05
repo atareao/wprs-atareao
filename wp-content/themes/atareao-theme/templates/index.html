@@ -1,0 +1,57 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:group {"className":"site-hero","style":{"spacing":{"padding":{"top":"2rem","bottom":"2rem"}}},"layout":{"type":"constrained"}} -->
+	<div class="wp-block-group site-hero" style="padding-top:2rem;padding-bottom:2rem">
+		<!-- wp:heading {"level":1,"fontSize":"x-large"} -->
+		<h1 class="wp-block-heading has-x-large-font-size">atareao con Linux</h1>
+		<!-- /wp:heading -->
+
+		<!-- wp:paragraph {"fontSize":"large"} -->
+		<p class="has-large-font-size">Tutoriales, podcast y aplicaciones libres para sacarle todo el partido a tu Linux.</p>
+		<!-- /wp:paragraph -->
+
+		<!-- wp:buttons -->
+		<div class="wp-block-buttons">
+			<!-- wp:button -->
+			<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="/tutoriales/">Ver tutoriales</a></div>
+			<!-- /wp:button -->
+
+			<!-- wp:button {"className":"is-style-outline"} -->
+			<div class="wp-block-button is-style-outline"><a class="wp-block-button__link wp-element-button" href="/podcast/">Escuchar el podcast</a></div>
+			<!-- /wp:button -->
+		</div>
+		<!-- /wp:buttons -->
+	</div>
+	<!-- /wp:group -->
+
+	<!-- wp:query {"queryId":1,"query":{"perPage":10,"pages":0,"offset":0,"postType":"post","order":"desc","orderBy":"date","inherit":false},"align":"wide","layout":{"type":"default"}} -->
+	<div class="wp-block-query alignwide">
+		<!-- wp:post-template {"className":"post-grid","layout":{"type":"grid","columnCount":3}} -->
+			<!-- wp:post-featured-image {"isLink":true} /-->
+
+			<!-- wp:post-title {"isLink":true,"level":2,"fontSize":"large"} /-->
+
+			<!-- wp:post-date {"fontSize":"small"} /-->
+
+			<!-- wp:post-excerpt {"moreText":"Leer más"} /-->
+		<!-- /wp:post-template -->
+
+		<!-- wp:query-no-results -->
+			<!-- wp:paragraph -->
+			<p>Todavía no hay entradas publicadas.</p>
+			<!-- /wp:paragraph -->
+		<!-- /wp:query-no-results -->
+
+		<!-- wp:query-pagination -->
+			<!-- wp:query-pagination-previous /-->
+			<!-- wp:query-pagination-numbers /-->
+			<!-- wp:query-pagination-next /-->
+		<!-- /wp:query-pagination -->
+	</div>
+	<!-- /wp:query -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

@@ -1,0 +1,39 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:post-title {"level":1} /-->
+
+	<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+
+	<!-- wp:html -->
+	<form class="contact-form" action="#" method="post">
+		<p class="contact-form__field">
+			<label for="contact-name">Nombre</label>
+			<input id="contact-name" name="name" type="text" autocomplete="name" required />
+		</p>
+		<p class="contact-form__field">
+			<label for="contact-email">Email</label>
+			<input id="contact-email" name="email" type="email" autocomplete="email" required />
+		</p>
+		<p class="contact-form__field">
+			<label for="contact-subject">Asunto</label>
+			<input id="contact-subject" name="subject" type="text" required />
+		</p>
+		<p class="contact-form__field">
+			<label for="contact-message">Mensaje</label>
+			<textarea id="contact-message" name="message" rows="6" required></textarea>
+		</p>
+		<p class="contact-form__actions">
+			<button type="submit">Enviar mensaje</button>
+		</p>
+	</form>
+	<!-- /wp:html -->
+
+	<!-- Nota (Fase 2): este formulario estático se sustituirá por el bloque
+	     atareao/contact-form, que valida y envía el mensaje a Matrix y protege
+	     con honeypot/rate-limit. Ahora mismo no procesa envíos. -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->
