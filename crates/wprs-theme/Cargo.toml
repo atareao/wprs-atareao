@@ -27,3 +27,6 @@ wprs-scripts = { path = "../wprs-scripts" }
 regex = "1"
 getrandom = "0.3"
 wprs-theme-macros = { path = "../wprs-theme-macros" }
+
+[dev-dependencies]
+wprs-cache = { path = "../wprs-cache" }

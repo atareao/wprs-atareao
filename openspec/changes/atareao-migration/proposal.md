@@ -73,6 +73,12 @@ wp-content/
             └── admin_pages.rs      # Config pages wp-admin
 ```
 
+### Deltas de core descubiertos en S2 (2026-12-05)
+- `PostTypeDef` gana `archive_slug: Option<String>` y `map_meta_cap: bool`: el modelo S0 no podía expresar `/tutoriales/` (archivo plural) con single `/tutorial/<slug>/`, ni el `map_meta_cap` que el legacy sólo activa en `tutorial`.
+- `wprs-feeds::permalinks`: permalinks y archivos de CPT desde los permastructs del registro, con los filtros `post_type_link` y `post_type_archive_link`. Antes, los CPTs sólo tenían URLs `?post_type=&p=`.
+- `wprs-sdk::PluginHost`: `host_redirect(url, status)` y `host_query_posts(HostPostQuery)`, con consumo del redirect pendiente tras `parse_request` y en `template_redirect`. Sin esto un plugin no puede hacer los 301 del legacy.
+- Riesgo asociado: son cambios en crates de core en un fork privado; requieren rebase periódico (ya contemplado en la tabla de riesgos).
+
 ## Estimación de Esfuerzo
 
 | Fase | Semanas | Descripción |

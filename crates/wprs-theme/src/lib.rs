@@ -32,6 +32,7 @@ mod button;
 #[path = "blocks/calendar.rs"]
 pub mod calendar;
 mod canonical;
+pub use canonical::redirect_response_with_status;
 #[path = "block_template.rs"]
 pub mod canvas;
 #[path = "blocks/categories.rs"]
@@ -129,6 +130,8 @@ mod tabs;
 mod tag_cloud;
 #[path = "template/api.rs"]
 pub mod template_api;
+#[cfg(test)]
+mod test_support;
 pub use tag_cloud::php_float;
 pub mod template;
 mod term_blocks;
@@ -258,6 +261,10 @@ pub trait ThemeContext:
     fn request_cookies(&self) -> Vec<(Vec<u8>, Vec<u8>)>;
     /// time() for the current request (current_time() reads it).
     fn request_time(&self) -> Result<i64, ThemeError>;
+    /// Redirect pendiente de un plugin (`Location`, status); `None` por defecto.
+    fn take_pending_redirect(&mut self) -> Option<(Vec<u8>, u16)> {
+        None
+    }
     /// WP_Navigation_Fallback::get_fallback(): the fallback wp_navigation
     /// post's ID, creating it when no menu is published.
     fn navigation_fallback(&mut self) -> Result<Option<i64>, ThemeError> {
@@ -360,6 +367,15 @@ pub fn template_redirect<C: ThemeContext>(
     main: &mut WpQuery,
 ) -> Result<Option<Response>, ThemeError> {
     wprs_hooks::do_action(ctx, "template_redirect", &[]);
+    // A plugin's template_redirect callback can end the request before
+    // redirect_canonical runs. An unusable Location is dropped so the
+    // canonical redirect still gets its turn.
+    if let Some((location, status)) = ctx.take_pending_redirect()
+        && let Some(response) =
+            canonical::redirect_response_with_status(ctx, Some(main), &location, status)?
+    {
+        return Ok(Some(response));
+    }
     // WP_Query::get_posts: update_post_caches() primes the main query's terms.
     wprs_feeds::terms::prime_post_terms(ctx, &main.posts)?;
     let Some(mut response) = redirect::redirect_canonical(ctx, main)? else {

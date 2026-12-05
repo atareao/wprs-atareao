@@ -60,4 +60,53 @@ fn install_content_extends_registry_and_rejects_bad_input() {
         registry::install_content(&duplicate_install),
         Err(ContentInstallError::AlreadyInstalled)
     );
+
+    // 8. `archive_slug` without `has_archive` is rejected. Validation runs
+    //    before the already-installed check, so it is still reported here.
+    let mut orphan_archive = PostTypeDef::new("capitulo").expect("valid post type name");
+    orphan_archive.archive_slug = Some("capitulos".to_owned());
+    let orphan_archive_defs = ContentDefs {
+        post_types: vec![orphan_archive],
+        taxonomies: Vec::new(),
+    };
+    assert_eq!(
+        registry::install_content(&orphan_archive_defs),
+        Err(ContentInstallError::ArchiveSlugWithoutArchive {
+            name: "capitulo".to_owned()
+        })
+    );
+
+    // 9. Two CPTs cannot share an archive base, even when one derives it from
+    //    `rewrite_slug` and the other sets `archive_slug`.
+    let mut tutorials = PostTypeDef::new("tutorial").expect("valid post type name");
+    tutorials.has_archive = true;
+    tutorials.archive_slug = Some("tutoriales".to_owned());
+    let mut applications = PostTypeDef::new("aplicacion").expect("valid post type name");
+    applications.has_archive = true;
+    applications.rewrite_slug = Some("tutoriales".to_owned());
+    let duplicated_archive = ContentDefs {
+        post_types: vec![tutorials, applications],
+        taxonomies: Vec::new(),
+    };
+    assert_eq!(
+        registry::install_content(&duplicated_archive),
+        Err(ContentInstallError::DuplicateArchiveSlug {
+            slug: "tutoriales".to_owned()
+        })
+    );
+
+    // 10. An archive base cannot shadow a built-in post type name.
+    let mut shadows_builtin = PostTypeDef::new("notas").expect("valid post type name");
+    shadows_builtin.has_archive = true;
+    shadows_builtin.rewrite_slug = Some("post".to_owned());
+    let shadowing_defs = ContentDefs {
+        post_types: vec![shadows_builtin],
+        taxonomies: Vec::new(),
+    };
+    assert_eq!(
+        registry::install_content(&shadowing_defs),
+        Err(ContentInstallError::DuplicateArchiveSlug {
+            slug: "post".to_owned()
+        })
+    );
 }

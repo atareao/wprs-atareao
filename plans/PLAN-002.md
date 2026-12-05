@@ -43,12 +43,21 @@ Rama: `feature/atareao-plugin-core`
 - **Desviación — archive slugs**: `PostTypeDef::has_archive` es `bool` y `rewrite_slug` no genera URLs hoy. `/tutoriales/` y `/aplicaciones/` se registran en S2 vía `ExtensionContext`; no se modifica `PostTypeDef` (S0 fusionado).
 - Contratos: `openspec/changes/atareao-migration/specs/plugin-core/spec.md` §5 CPTs Registration y §Context Trait.
 
-### S2 — Rewrites y redirects (T2.4)
-Rama: `feature/atareao-plugin-rewrites`
-- **RED**: escenarios 2, 3, 4 y 8 del spec `plugin-core`: `/tutorial/<slug>/3/` → 301 al capítulo; `/podcast/temporada/2/` → archivo con `season=2`; `/podcast/42/` → 301 al permalink; `%tutorial_slug%` resuelve.
-- **GREEN**: `src/rewrites.rs` con tags/rules/redirects.
-- **REFACTOR** + verificación de que no hay regex inválidas (error case del spec).
-- **Criterio de salida**: además de los escenarios anteriores, `GET /tutoriales/` y `GET /aplicaciones/` responden 200 con su archivo y el link de archivo devuelve esos slugs; revisar `map_meta_cap` (hoy `true` en S0) para que solo `tutorial` lo active, igual que el legacy.
+### S2.0 — Core: permalinks y archivos de CPT + capacidades de plugin
+Rama: `feature/wprs-cpt-permalinks` · Specs: `wprs-permalinks`, `wprs-sdk-host-capabilities`, delta de `wprs-sdk-content-registry`
+- **Motivo**: la auditoría de S2 verificó que (a) `get_post_permalink` ignora `rewrite_slug` y devuelve `?post_type=&p=`; (b) `get_post_type_archive_link` devuelve `unsupported("archives of custom post types")`; (c) `wprs-query::wp_rewrite` sólo genera reglas para built-ins, así que `/tutoriales/` es 404; (d) un plugin no puede terminar la petición con un 301 ni consultar posts por meta; (e) `wprs-auth` hardcodea `map_meta_cap: true` en todo CPT. Verificado contra producción (2026-12-05): archivos plurales `/tutoriales/`, `/aplicaciones/`, `/podcast/`, `/software/` → 200; `/podcast/temporada/N/` → 200; `/podcast/<n>/` → 301; capítulo en `/tutorial/<tutorial_slug>/<chapter_slug>/`.
+- **RED**: `archive_slug`/`map_meta_cap` con defaults y validación; `get_post_permalink` y `get_post_type_archive_link` para CPT con y sin permalinks; `%tutorial_slug%` preservado hasta `post_type_link`; reglas de archivo (`/tutoriales/` 200, `page/2`, feeds); `host_redirect` (301 desde `request` y `template_redirect`, no-op con 200/url vacía, primero gana, filtros `wp_redirect*`); `host_query_posts` (por slug y por meta, nunca borradores); `map_meta_cap` respetado por auth y REST.
+- **GREEN**: `wprs-model/src/post/defs.rs`, `wprs-query/src/wp_rewrite.rs`, `wprs-feeds/src/permalinks.rs`, `wprs-auth/src/capabilities.rs`, `wprs-rest/src/type_objects.rs`, `wprs-sdk/src/extensions.rs`, `wprs-runtime/{lib.rs, ctx/theme.rs, entry_points/index.rs}`, `wprs-theme/{lib.rs, canonical.rs}`.
+- **REFACTOR**: clippy/fmt; sin editar tests existentes de built-ins.
+- **Criterio de salida**: `cargo test --workspace` verde sin editar suites existentes; el plugin de prueba que declara `archive_slug` sirve `/tutoriales/` y `/aplicaciones/` con 200 y su `get_post_type_archive_link`.
+
+### S2.1 — Plugin: rewrites y redirects (T2.4)
+Rama: `feature/atareao-plugin-rewrites` · Spec: `plugin-rewrites`
+- **RED**: escenarios 1-9 del spec `plugin-rewrites`: 301 de capítulo/episodio, archivo por temporada, `/tutoriales/` y `/aplicaciones/`, `%tutorial_slug%` en `post_type_link`, `map_meta_cap` sólo en `tutorial`.
+- **GREEN**: `src/rewrites.rs`; `lib.rs::load` con `C: AtareaoContext`; `cpts.rs` con `archive_slug` y `map_meta_cap`.
+- **REFACTOR**: clippy/fmt; revisar que no haya regex inválidas (error case del spec `wprs-sdk-rewrites`).
+- **Criterio de salida**: mismas URLs que producción — `/tutoriales/`, `/aplicaciones/`, `/podcast/`, `/software/` 200; `/podcast/temporada/1|2/` 200; `/podcast/<n>/` 301; `/tutorial/<slug>/<n>/` 301; `map_meta_cap` sólo en `tutorial`.
+- **Orden**: se ejecuta **después** de fusionar S2.0; sin S2.0 los archivos no enrutan y no hay redirect de plugin.
 
 ### S3 — Meta boxes + REST fields + Block Bindings (T2.5–T2.6)
 Rama: `feature/atareao-plugin-meta`

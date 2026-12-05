@@ -1300,7 +1300,7 @@ fn post_type_args_from(def: &wprs_model::post_defs::PostTypeDef) -> PostTypeArgs
             leak(def.capability_type.1.clone()),
         ),
         capabilities: &[],
-        map_meta_cap: true,
+        map_meta_cap: def.map_meta_cap,
         supports: Some(leak_slice(def.supports.iter().map(feature).collect())),
         remove_autosave: false,
         rest_base: leak(def.effective_rest_base()),
@@ -1679,9 +1679,12 @@ mod tests {
         tutorial.publicly_queryable = false;
         let mut software = PostTypeDef::new("software").unwrap();
         software.show_in_rest = false;
+        // `map_meta_cap` defaults to off for CPTs; a type may opt in.
+        let mut podcast = PostTypeDef::new("podcast").unwrap();
+        podcast.map_meta_cap = true;
         let tema = TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap();
         let defs = ContentDefs {
-            post_types: vec![tutorial, software],
+            post_types: vec![tutorial, software, podcast],
             taxonomies: vec![tema],
         };
         assert_eq!(install_content_types(&defs), Ok(()));
@@ -1691,6 +1694,11 @@ mod tests {
         assert_eq!(args.rest_base, "tutorials");
         assert!(args.public);
         assert!(!super::is_viewable(args));
+        assert!(!args.map_meta_cap, "CPTs leave map_meta_cap off by default");
+        assert!(
+            post_type_args("podcast").unwrap().map_meta_cap,
+            "a CPT that opts in keeps map_meta_cap on"
+        );
         assert!(taxonomy_args("tema").is_some());
 
         // 4. The discovery overlay lists the type but announces no item route:

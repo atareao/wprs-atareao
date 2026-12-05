@@ -530,8 +530,9 @@ fn leak(value: String) -> &'static str {
 }
 
 /// get_post_type_capabilities for a registered CPT: the core `POST_CAPS` table
-/// with `posts` replaced by the plural label and `map_meta_cap` on.
-fn dynamic_post_type(singular: String, plural: String) -> PostTypeCaps {
+/// with `posts` replaced by the plural label and the definition's
+/// `map_meta_cap`.
+fn dynamic_post_type(singular: String, plural: String, map_meta_cap: bool) -> PostTypeCaps {
     let singular = leak(singular);
     let plural = leak(plural);
     let prefixed = |prefix: &'static str| -> &'static str {
@@ -556,25 +557,28 @@ fn dynamic_post_type(singular: String, plural: String) -> PostTypeCaps {
     ];
     PostTypeCaps {
         name: singular,
-        map_meta_cap: true,
+        map_meta_cap,
         capability_type: singular,
         cap: Box::leak(cap.into_boxed_slice()),
     }
 }
 
-/// Registers the capability maps of dynamic content types, once per process.
-/// `types` holds `(name, singular, plural)`: the post type key as registered,
-/// and the `capability_type` bases. The overlay is indexed under both `name`
-/// and `singular`, because `map_meta_cap` looks it up by post type name while
-/// `capability_type` only names the bases. Strings are leaked once at install
-/// to keep [`PostTypeCaps`] `'static`.
-pub fn install_capability_map(
-    types: &[(String, String, String)],
+/// Registers the capability maps of dynamic content types, once per process,
+/// honouring each definition's `map_meta_cap`.
+///
+/// `types` holds `(name, singular, plural, map_meta_cap)`: the post type key
+/// as registered, the `capability_type` bases, and whether generic
+/// capabilities map to their meta capabilities. The overlay is indexed under
+/// both `name` and `singular`, because `map_meta_cap` looks it up by post type
+/// name while `capability_type` only names the bases. Strings are leaked once
+/// at install to keep [`PostTypeCaps`] `'static`.
+pub fn install_capability_map_with_flags(
+    types: &[(String, String, String, bool)],
 ) -> Result<(), CapabilityInstallError> {
     if EXTRA.get().is_some() {
         return Err(CapabilityInstallError::AlreadyInstalled);
     }
-    for (name, singular, plural) in types {
+    for (name, singular, plural, _) in types {
         for candidate in [name, singular, plural] {
             if POST_TYPES.iter().any(|t| t.name == candidate) {
                 return Err(CapabilityInstallError::ConflictsWithBuiltin {
@@ -584,8 +588,8 @@ pub fn install_capability_map(
         }
     }
     let mut caps = Vec::new();
-    for (name, singular, plural) in types {
-        let entry = dynamic_post_type(singular.clone(), plural.clone());
+    for (name, singular, plural, map_meta_cap) in types {
+        let entry = dynamic_post_type(singular.clone(), plural.clone(), *map_meta_cap);
         if name == singular {
             caps.push(entry);
         } else {
@@ -603,7 +607,7 @@ pub fn install_capability_map(
     }
     let pairs: Vec<(String, String)> = types
         .iter()
-        .map(|(_, singular, plural)| (singular.clone(), plural.clone()))
+        .map(|(_, singular, plural, _)| (singular.clone(), plural.clone()))
         .collect();
     let _ = EXTRA_PAIRS.set(pairs);
     Ok(())
@@ -2072,27 +2076,31 @@ mod tests {
         assert!(post_type(b"tutorial").is_none());
 
         assert_eq!(
-            install_capability_map(&[(
+            install_capability_map_with_flags(&[(
                 "page".to_string(),
                 "page".to_string(),
-                "pages".to_string()
+                "pages".to_string(),
+                true
             )]),
             Err(CapabilityInstallError::ConflictsWithBuiltin {
                 name: "page".to_string()
             })
         );
 
-        install_capability_map(&[
+        install_capability_map_with_flags(&[
             (
                 "capitulo".to_string(),
                 "capitulo".to_string(),
                 "capitulos".to_string(),
+                true,
             ),
-            // A CPT whose capability bases differ from its registered name.
+            // A CPT whose capability bases differ from its registered name and
+            // which keeps WordPress's CPT default, `map_meta_cap = false`.
             (
                 "tutorial".to_string(),
                 "cap".to_string(),
                 "caps".to_string(),
+                false,
             ),
         ])
         .expect("fresh install");
@@ -2121,10 +2129,11 @@ mod tests {
         }
 
         assert_eq!(
-            install_capability_map(&[(
+            install_capability_map_with_flags(&[(
                 "otro".to_string(),
                 "otro".to_string(),
-                "otros".to_string()
+                "otros".to_string(),
+                true
             )]),
             Err(CapabilityInstallError::AlreadyInstalled)
         );
@@ -2133,9 +2142,13 @@ mod tests {
         let tutorial = post_type(b"tutorial").expect("name-keyed overlay entry");
         assert_eq!(tutorial.capability_type, "cap");
         assert_eq!(tutorial.get("edit_posts"), Some("edit_caps"));
+        // The flag travels with the definition; a CPT that leaves the
+        // WordPress default keeps `map_meta_cap` off.
+        assert!(!tutorial.map_meta_cap);
         let singular = post_type(b"cap").expect("singular-keyed overlay entry");
         assert_eq!(singular.capability_type, "cap");
         assert_eq!(singular.get("edit_posts"), Some("edit_caps"));
+        assert!(!singular.map_meta_cap);
 
         let mut roles = PhpArray::new();
         crate::roles::populate_roles(&mut roles).expect("populate roles");

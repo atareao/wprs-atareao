@@ -13,14 +13,14 @@ fn register_rewrite_rule(
     regex: &str,
     query: &str,
     after: &str,  // "bottom" | "top"
-) -> HookHandle;
+);
 
 fn register_rewrite_tag(
     &mut self,
     tag: &str,      // "%tag%"
     regex: &str,    // "([^/]+)"
     query: &str,    // "tag="
-) -> HookHandle;
+);
 
 fn register_permastruct(
     &mut self,
@@ -28,17 +28,19 @@ fn register_permastruct(
     structure: &str,
     with_front: bool,
     ep_mask: u32,
-) -> HookHandle;
+);
 ```
 
 ### RewriteExtras (wprs-query) — expuesto mutably a plugins
 ```rust
-// En wprs_query::rewrite::RewriteExtras (ya existe, hacerlo público)
+// wprs_query::rewrite_functions::RewriteExtras. Fusionado por Rewrite::load.
 pub struct RewriteExtras {
-    pub extra_rules: Vec<(String, String)>,
-    pub extra_rules_top: Vec<(String, String)>,
+    pub extra_rules: Vec<(String, String)>,      // after="bottom"
+    pub extra_rules_top: Vec<(String, String)>,  // after="top"
     pub non_wp_rules: Vec<(String, String)>,
     pub endpoints: Vec<(i64, String, Value)>,
+    pub permastructs: Vec<(String, String, bool, u32)>,
+    pub tags: Vec<(String, String, String)>,
 }
 ```
 
@@ -87,13 +89,19 @@ fn rewrite_extras(&mut self) -> &mut RewriteExtras;
 
 ## Error Cases
 
-### Invalid regex
-**Given** plugin llama `register_rewrite_rule("[invalid", "query", "bottom")`
-**Then** retorna `HookHandle` con error logged, no panics
+### Regex inválida
+**Given** un plugin llama `register_rewrite_rule("[invalid", "index.php?p=1", "bottom")`
+**Then** la regla se registra sin validar (igual que `add_rewrite_rule` de WordPress)
+**And** el matcher no puede compilarla y la regla nunca coincide; no hay panic ni error de arranque
 
-### Empty regex/query
-**Given** plugin llama `register_rewrite_rule("", "", "bottom")`
-**Then** ignora silenciosamente (no-op)
+### Regex vacía
+**Given** un plugin llama `register_rewrite_rule("", "index.php?p=1", "bottom")`
+**Then** se registra tal cual; el matcher la interpreta como comodín y matchea cualquier path
+**And** la responsabilidad de no registrarla es del plugin (documentado en `plugin-rewrites`)
+
+### Tag malformado
+**Given** un plugin llama `register_rewrite_tag("tutorial_slug", "([^/]+)", "tutorial_slug=")` (sin `%`)
+**Then** no se registra nada y no hay panic (mismo retorno silencioso que `add_rewrite_tag`)
 
 ### Duplicate registration
 **Given** plugin registra misma regex dos veces
@@ -103,3 +111,11 @@ fn rewrite_extras(&mut self) -> &mut RewriteExtras;
 - No modificar `WP_Rewrite` class PHP-compat completa
 - No exponer `flush_rules()` a plugins (solo core)
 - No soportar array `$query` (solo string, como WP `add_rewrite_rule`)
+
+---
+
+## Nota S2.0 — dependencias de la API
+
+`register_permastruct` y `get_permalink($post)` no eran suficientes para generar URLs de CPT: hasta S2.0, `wprs-feeds::permalinks::get_post_permalink` ignoraba los permastructs y `get_post_type_archive_link` rechazaba los archivos de CPT. Las reglas `top` de plugin sí funcionaban desde S0. Ver `wprs-permalinks`.
+
+El escenario 1 se ajusta al contrato real: la regla del plugin del sitio usa query vars propias (`chapter`, `tutorial_slug`) en lugar de `capitulo`, para no interferir con la resolución de `post_type` del core.
