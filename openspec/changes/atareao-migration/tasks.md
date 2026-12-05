@@ -17,42 +17,46 @@
 ## Phase 1: Block Theme atareao-theme (Weeks 2-3)
 
 ### 1.1 Theme Structure & Config
-- [ ] **T1.1** Create `wp-content/themes/atareao-theme/theme.json` with settings/styles/customTemplates/templateParts
-- [ ] **T1.2** Create `style.css` (header + @import assets/css/theme.css)
-- [ ] **T1.3** Migrate CSS from PHP theme to `assets/css/theme.css` (custom properties, grid, utilities)
-- [ ] **T1.4** Copy assets: images, fonts, JS → `assets/`
+- [x] **T1.1** Create `wp-content/themes/atareao-theme/theme.json` with settings/styles/customTemplates/templateParts
+- [x] **T1.2** Create `style.css` (header + @import assets/css/theme.css)
+- [x] **T1.3** Migrate CSS from PHP theme to `assets/css/theme.css` (custom properties, grid, utilities)
+- [x] **T1.4** Copy assets: images, fonts, JS → `assets/`
 - [ ] **T1.5** Create `screenshot.png` 1200x900
 
 ### 1.2 Templates
-- [ ] **T1.6** `templates/index.html` — Homepage: Hero + Query Loop (mixed post types)
-- [ ] **T1.7** `templates/single.html` — Fallback single
-- [ ] **T1.8** `templates/single-tutorial.html` — Tutorial + navegación capítulos (Pattern)
-- [ ] **T1.9** `templates/single-capitulo.html` — Capítulo + TOC + prev/next
-- [ ] **T1.10** `templates/single-podcast.html` — Episodio + player block + meta
-- [ ] **T1.11** `templates/single-aplicacion.html` — App/Software card layout
-- [ ] **T1.12** `templates/single-software.html` — Software detail
-- [ ] **T1.13** `templates/archive-tutorial.html` — Archive tutorial grid
-- [ ] **T1.14** `templates/archive-podcast.html` — Archive + season filter UI
-- [ ] **T1.15** `templates/page-contact.html` — Contact form block
-- [ ] **T1.16** `templates/search.html` — Search results
-- [ ] **T1.17** `templates/404.html` — 404 page
+- [x] **T1.6** `templates/index.html` — Homepage: Hero + Query Loop (mixed post types)
+- [x] **T1.7** `templates/single.html` — Fallback single
+- [x] **T1.8** `templates/single-tutorial.html` — Tutorial + navegación capítulos (Pattern)
+- [x] **T1.9** `templates/single-capitulo.html` — Capítulo + TOC + prev/next
+- [x] **T1.10** `templates/single-podcast.html` — Episodio + player block + meta
+- [x] **T1.11** `templates/single-aplicacion.html` — App/Software card layout
+- [x] **T1.12** `templates/single-software.html` — Software detail
+- [x] **T1.13** `templates/archive-tutorial.html` — Archive tutorial grid
+- [x] **T1.14** `templates/archive-podcast.html` — Archive + season filter UI
+- [x] **T1.15** `templates/page-contact.html` — Contact form block
+- [x] **T1.16** `templates/search.html` — Search results
+- [x] **T1.17** `templates/404.html` — 404 page
 
 ### 1.3 Template Parts & Patterns
-- [ ] **T1.18** `parts/header.html` — Site header + navigation
-- [ ] **T1.19** `parts/footer.html` — Footer + widget areas
-- [ ] **T1.20** `parts/sidebar.html` — Sidebar
-- [ ] **T1.21** `patterns/hero-section.json` — Hero pattern
-- [ ] **T1.22** `patterns/post-grid.json` — Post grid
-- [ ] **T1.23** `patterns/tutorial-nav.json` — Tutorial navigation
-- [ ] **T1.24** `patterns/podcast-player.json` — Podcast player
-- [ ] **T1.25** `patterns/software-card.json` — Software card
-- [ ] **T1.26** `patterns/contact-form.json` — Contact form
+- [x] **T1.18** `parts/header.html` — Site header + navigation
+- [x] **T1.19** `parts/footer.html` — Footer + widget areas
+- [x] **T1.20** `parts/sidebar.html` — Sidebar
+- [x] **T1.21** `patterns/hero-section.json` — Hero pattern
+- [x] **T1.22** `patterns/post-grid.json` — Post grid
+- [x] **T1.23** `patterns/tutorial-nav.json` — Tutorial navigation
+- [x] **T1.24** `patterns/podcast-player.json` — Podcast player
+- [x] **T1.25** `patterns/software-card.json` — Software card
+- [x] **T1.26** `patterns/contact-form.json` — Contact form
 
 ### 1.4 Validation
-- [ ] **T1.27** Build wprs with theme, activate via CLI
+- [x] **T1.27** Build wprs with theme, activate via CLI
 - [ ] **T1.28** Manual test: homepage, singles, archives, search, 404 render
 - [ ] **T1.29** Site Editor: templates editable, patterns insertable
 - [ ] **T1.30** Switch to TT25 → content intact, switch back → theme works
+  - Nota: T1.5 (`screenshot.png` 1200×900) diferido (generación de imagen).
+  - Nota: T1.28 validado para home/search/404 (200/200/404) con permalinks planos; singles/archives de CPTs requieren contenido de prueba.
+  - Nota: T1.29 (Site Editor) y T1.30 (switch TT25) son comprobaciones manuales en admin, pendientes.
+  - Decisión: wprs solo renderiza block themes compilados; `atareao-theme` se empaqueta como `Bundled` (opción B). Editar el tema exige recompilar.
 
 ## Phase 2: Plugin Core (Weeks 4-7)
 

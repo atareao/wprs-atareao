@@ -1,0 +1,35 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:query-title {"type":"search","level":1} /-->
+
+	<!-- wp:search {"label":"Buscar","showLabel":false,"placeholder":"Buscar en el sitio…","buttonText":"Buscar","buttonPosition":"button-inside","buttonUseIcon":true} /-->
+
+	<!-- wp:query {"queryId":6,"query":{"perPage":10,"pages":0,"offset":0,"postType":"any","order":"desc","orderBy":"date","inherit":true},"layout":{"type":"default"}} -->
+	<div class="wp-block-query">
+		<!-- wp:post-template {"className":"post-grid","layout":{"type":"grid","columnCount":2}} -->
+			<!-- wp:post-title {"isLink":true,"level":2,"fontSize":"large"} /-->
+
+			<!-- wp:post-date {"fontSize":"small"} /-->
+
+			<!-- wp:post-excerpt {"moreText":"Leer más"} /-->
+		<!-- /wp:post-template -->
+
+		<!-- wp:query-no-results -->
+			<!-- wp:paragraph -->
+			<p>No se han encontrado resultados para tu búsqueda. Prueba con otras palabras.</p>
+			<!-- /wp:paragraph -->
+		<!-- /wp:query-no-results -->
+
+		<!-- wp:query-pagination -->
+			<!-- wp:query-pagination-previous /-->
+			<!-- wp:query-pagination-numbers /-->
+			<!-- wp:query-pagination-next /-->
+		<!-- /wp:query-pagination -->
+	</div>
+	<!-- /wp:query -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

@@ -573,6 +573,30 @@ pub(crate) fn twentytwentyfour(slug: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn atareao_theme(slug: &str) -> Option<&'static str> {
+    match slug {
+        "atareao-theme/contact-form" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/contact-form.html"
+        )),
+        "atareao-theme/hero-section" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/hero-section.html"
+        )),
+        "atareao-theme/podcast-player" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/podcast-player.html"
+        )),
+        "atareao-theme/post-grid" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/post-grid.html"
+        )),
+        "atareao-theme/software-card" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/software-card.html"
+        )),
+        "atareao-theme/tutorial-nav" => Some(include_str!(
+            "../../../wp-content/themes/atareao-theme/patterns/tutorial-nav.html"
+        )),
+        _ => None,
+    }
+}
+
 /// The bundled themes' pattern metadata as `_register_theme_block_patterns`
 /// registers it (generated from the pinned reference by
 /// `harness/php/theme-pattern-data.php`).
@@ -647,5 +671,23 @@ mod tests {
                 assert!(get(slug).is_ok(), "patterns::get missing {slug}");
             }
         }
+    }
+
+    #[test]
+    fn atareao_theme_hero_section_is_static_markup() {
+        let markup = get("atareao-theme/hero-section").expect("atareao-theme hero pattern");
+        assert!(!markup.contains("<?php"));
+        assert!(markup.contains("atareao con Linux"));
+    }
+
+    #[test]
+    fn atareao_theme_registers_six_patterns() {
+        assert_eq!(theme_patterns(&crate::bundled::ATAREAO_THEME).len(), 6);
+    }
+
+    #[test]
+    fn atareao_theme_has_pattern_metadata() {
+        let themes = &pattern_data()["themes"]["atareao-theme"];
+        assert!(themes.as_array().is_some_and(|entries| !entries.is_empty()));
     }
 }
