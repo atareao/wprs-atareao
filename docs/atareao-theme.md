@@ -33,7 +33,7 @@ cp deploy/wprs.toml.sqlite.example wprs.toml   # ajusta DB
 - Formulario de contacto y player de podcast usan bloques core como placeholder; los bloques `atareao/*` llegan en Fase 2.
 
 ## Follow-ups
-- T1.5: `screenshot.png` 1200×900 (generación de imagen).
+- T1.5: `screenshot.png` 1200×900 (generación de imagen); hasta entonces el tema declara `screenshot = ""` para no anunciar una URL que da 404.
 - T1.29/T1.30: verificación manual en Site Editor y switch a TT25.
 - T1.28: singles/archives de CPTs con contenido de prueba.
 - Prev/next y TOC reales de capítulos (Fase 2).

@@ -487,7 +487,8 @@ pub static ATAREAO_THEME: Bundled = Bundled {
     block_styles: &[],
     block_stylesheets: &[],
     style_css: include_str!("../../../wp-content/themes/atareao-theme/style.css"),
-    screenshot: "screenshot.png",
+    // T1.5 will add the 1200×900 PNG; restore the file name then.
+    screenshot: "",
     post_formats: None,
     editor_styles: &[],
     data: OnceLock::new(),
@@ -540,6 +541,7 @@ pub fn active<C: QueryContext>(ctx: &mut C) -> Result<&'static Bundled, ThemeErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn all_lists_every_bundled_theme() {
@@ -550,5 +552,23 @@ mod tests {
     #[test]
     fn by_stylesheet_finds_atareao_theme() {
         assert!(by_stylesheet("atareao-theme").is_some());
+    }
+
+    #[test]
+    fn declared_screenshots_exist_or_are_empty() {
+        let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wp-content/themes");
+        for theme in ALL {
+            if theme.screenshot.is_empty() {
+                continue;
+            }
+            let path = themes.join(theme.stylesheet).join(theme.screenshot);
+            assert!(
+                path.exists(),
+                "{} declares screenshot {:?} but {} does not exist",
+                theme.stylesheet,
+                theme.screenshot,
+                path.display()
+            );
+        }
     }
 }
