@@ -109,7 +109,7 @@ pub fn install_capability_map(types: &[(String, String)]); // (singular, plural)
 
 ## Behavioral requirements
 - **R1**: un CPT registrado aparece en `all_post_types()`, en `post_type()`, en `/?post_type=<name>` y en `is_post_type_viewable` según sus flags.
-- **R2**: REST: `/wp/v2/types` lo lista; `/wp/v2/<rest_base>` responde según permisos; con `show_in_rest = false` no aparece.
+- **R2**: REST: `/wp/v2/types` lo lista con su `rest_base`; con `show_in_rest = false` no aparece. Las rutas de colección e ítem (`/wp/v2/<rest_base>`, `/wp/v2/<rest_base>/<id>`) para tipos dinámicos no existen todavía: es el follow-up T0.14 y no se anuncian en `_links`.
 - **R3**: `wprs-auth` genera las caps del CPT desde `capability_type` (`edit_<plural>`, `edit_others_<plural>`, `publish_<plural>`, `read_private_<plural>`, `delete_<plural>`) y las asigna a `administrator` y `editor`; `subscriber` no las recibe.
 - **R4**: sitemaps y feeds incluyen solo CPT `public && !exclude_from_search`.
 - **R5**: `has_archive` + `rewrite_slug` producen archivo `/<slug>/` y permalink `/<slug>/<postname>/`.
@@ -136,3 +136,4 @@ pub fn install_capability_map(types: &[(String, String)]); // (singular, plural)
 - Carga de plugins en runtime: siguen siendo crates compilados.
 - Alta de CPTs desde wp-admin o desde base de datos.
 - Registro de meta (`register_meta`) y campos REST por CPT: etapa S3.
+- Rutas REST de colección/ítem para CPTs dinámicos (follow-up T0.14).

@@ -33,7 +33,7 @@ Rama: `feature/wprs-content-registry` · Spec: `openspec/changes/atareao-migrati
 - **RED**: defs + validación (`PostTypeDefError`), dedupe (`ContentDefsError`), overlay visible en `post_type()`/`all_post_types()`, `/wp/v2/types`, caps de `editor`, y `install_content` doble → error.
 - **GREEN**: `wprs-model/src/post/defs.rs`, overlay en `wprs-model::registry`, `wprs-rest::type_objects`, `wprs-auth::capabilities`, iteración en `wprs-feeds`/`wprs-xmlrpc`, instalación en `crates/wprs/src/main.rs`, y `Plugin::post_types()/taxonomies()` en `wprs-sdk`.
 - **REFACTOR**: sustituir los usos de `POST_TYPES` por los helpers; `Box::leak` solo en la instalación (una vez por proceso, documentado).
-- **Criterio de salida**: un plugin de prueba con `tutorial`+`tema` visible en REST, archive y caps, y `cargo test --workspace` verde **sin editar tests existentes**.
+- **Criterio de salida**: un plugin de prueba con `tutorial`+`tema` visible en `/wp/v2/types`, archive y caps, y `cargo test --workspace` verde **sin editar tests existentes**. Las rutas REST de colección/ítem para CPTs dinámicos quedan como T0.14 (follow-up).
 ### S1 — Scaffold del plugin + 5 CPTs (T2.1–T2.3)
 Rama: `feature/atareao-plugin-core`
 - **RED**: tests del crate `wprs-plugin-atareao-functionality` que comprueben, para cada CPT (`tutorial`, `capitulo`, `aplicacion`, `podcast`, `software`): registrado, `show_in_rest`, `rest_base` esperado, `has_archive`, `supports`, rewrite slug y límite de 20 caracteres. Test de doble registro → error.
