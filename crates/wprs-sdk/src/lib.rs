@@ -390,4 +390,20 @@ mod tests {
         assert!(cx.host_query_posts(&query).is_empty());
         assert!(cx.host_post_summary(1).is_none());
     }
+
+    /// `HostPostSummary` carries the raw `post_name` separately from `url`, so
+    /// plugins can resolve rewrite placeholders (`%tutorial_slug%`) even under
+    /// plain permalinks where the slug is absent from the URL.
+    #[test]
+    fn host_post_summary_exposes_slug_independently_of_url() {
+        let summary = HostPostSummary {
+            id: 3,
+            title: "Linux básico".into(),
+            url: "https://example.com/?p=3".into(),
+            post_type: "tutorial".into(),
+            status: "publish".into(),
+            slug: "linux-basico".into(),
+        };
+        assert_eq!(summary.slug, "linux-basico");
+    }
 }

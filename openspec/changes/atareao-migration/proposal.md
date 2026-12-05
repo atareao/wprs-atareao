@@ -79,6 +79,9 @@ wp-content/
 - `wprs-sdk::PluginHost`: `host_redirect(url, status)` y `host_query_posts(HostPostQuery)`, con consumo del redirect pendiente tras `parse_request` y en `template_redirect`. Sin esto un plugin no puede hacer los 301 del legacy.
 - Riesgo asociado: son cambios en crates de core en un fork privado; requieren rebase periódico (ya contemplado en la tabla de riesgos).
 
+### Delta de core descubierto en S2.1 (2026-12-05)
+- `HostPostSummary` gana `slug: String` (el `post_name`). El filtro `post_type_link` de un capítulo necesita el slug del tutorial padre para sustituir `%tutorial_slug%`; `HostPostSummary` sólo exponía `url`, y parsearla para extraer el slug sería frágil y rompería con permalinks planos.
+
 ## Estimación de Esfuerzo
 
 | Fase | Semanas | Descripción |

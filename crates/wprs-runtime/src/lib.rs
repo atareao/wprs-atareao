@@ -2377,6 +2377,8 @@ impl wprs_sdk::PluginHost for Ctx {
             id: post_id,
             title: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_title"))
                 .into_owned(),
+            slug: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_name"))
+                .into_owned(),
             url,
             post_type: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_type"))
                 .into_owned(),
@@ -2405,6 +2407,8 @@ impl wprs_sdk::PluginHost for Ctx {
             out.push(wprs_sdk::HostPostSummary {
                 id,
                 title: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_title"))
+                    .into_owned(),
+                slug: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_name"))
                     .into_owned(),
                 url,
                 post_type: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_type"))
@@ -2446,6 +2450,8 @@ impl wprs_sdk::PluginHost for Ctx {
             out.push(wprs_sdk::HostPostSummary {
                 id,
                 title: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_title"))
+                    .into_owned(),
+                slug: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_name"))
                     .into_owned(),
                 url,
                 post_type: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_type"))
