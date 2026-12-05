@@ -1,0 +1,369 @@
+//! In-memory [`AtareaoContext`](crate::AtareaoContext) used by the crate's
+//! unit tests.
+//!
+//! Mirrors the `TestCtx` mock of `wprs-cf`/`wprs-security`: the runtime `Ctx`
+//! needs a database and an HTTP server, so tests implement the formatting,
+//! options, hooks and [`PluginHost`] traits over plain `HashMap`/`Vec` stores.
+//! On top of that base it models the two host capabilities used by
+//! `rewrites`: a small posts+meta store for `host_query_posts` and a capture
+//! slot for `host_redirect`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use wprs_sdk::cache::ObjectCache;
+use wprs_sdk::core_formatting::{
+    entities::EntityTables,
+    escaping::EscapeContext,
+    kses::{KsesContext, KsesState},
+    protocols::{ProtocolContext, ProtocolState},
+    url::UrlContext,
+    utf8::Utf8Context,
+};
+use wprs_sdk::core_hooks::{HookContext, Hooks};
+use wprs_sdk::core_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
+use wprs_sdk::php::Value;
+use wprs_sdk::{
+    ExtensionContext, ExtensionRegistry, HostPostQuery, HostPostSummary, PluginHost, SharedStateMap,
+};
+
+/// A published post stored in the mock database.
+#[derive(Debug, Clone)]
+pub(crate) struct MockPost {
+    pub id: i64,
+    pub title: String,
+    pub slug: String,
+    pub url: String,
+    pub post_type: String,
+    pub status: String,
+    /// `post_parent` column; `0` when the post has no parent.
+    pub parent: i64,
+}
+
+impl MockPost {
+    /// Build a `publish` post without a parent.
+    pub(crate) fn new(id: i64, post_type: &str, slug: &str, url: &str) -> Self {
+        Self {
+            id,
+            title: slug.to_owned(),
+            slug: slug.to_owned(),
+            url: url.to_owned(),
+            post_type: post_type.to_owned(),
+            status: "publish".to_owned(),
+            parent: 0,
+        }
+    }
+}
+
+/// Minimal request context implementing every trait `AtareaoContext` needs.
+pub(crate) struct TestCtx {
+    hooks: Hooks<Self>,
+    ext: ExtensionRegistry<Self>,
+    cache: ObjectCache,
+    entities: EntityTables,
+    utf8_charset: Option<bool>,
+    protocols: ProtocolState,
+    kses: KsesState<OptionError>,
+    options: HashMap<Vec<u8>, Vec<u8>>,
+    postmeta: HashMap<(i64, String), String>,
+    posts: Vec<MockPost>,
+    caps: HashSet<String>,
+    shared_state: SharedStateMap,
+    query_count: usize,
+    redirect: Option<(String, u16)>,
+}
+
+impl TestCtx {
+    /// Empty context with the two options a pretty permalink needs.
+    pub(crate) fn new() -> Self {
+        let mut options = HashMap::new();
+        options.insert(b"home".to_vec(), b"http://example.com".to_vec());
+        options.insert(b"permalink_structure".to_vec(), b"/%postname%/".to_vec());
+        Self {
+            hooks: Hooks::default(),
+            ext: ExtensionRegistry::new(),
+            cache: ObjectCache::default(),
+            entities: EntityTables::default(),
+            utf8_charset: Some(true),
+            protocols: ProtocolState::default(),
+            kses: KsesState::default(),
+            options,
+            postmeta: HashMap::new(),
+            posts: Vec::new(),
+            caps: HashSet::new(),
+            shared_state: SharedStateMap::new(),
+            query_count: 0,
+            redirect: None,
+        }
+    }
+
+    /// Insert a post into the mock database.
+    pub(crate) fn add_post(&mut self, post: MockPost) {
+        self.posts.push(post);
+    }
+
+    /// Store a `wp_postmeta` value.
+    pub(crate) fn set_meta(&mut self, post_id: i64, key: &str, value: &str) {
+        self.postmeta
+            .insert((post_id, key.to_owned()), value.to_owned());
+    }
+
+    /// Delete a `wp_postmeta` value.
+    pub(crate) fn remove_meta(&mut self, post_id: i64, key: &str) {
+        self.postmeta.remove(&(post_id, key.to_owned()));
+    }
+
+    /// Set the `post_parent` of a stored post.
+    pub(crate) fn links_parent(&mut self, post_id: i64, parent: i64) {
+        if let Some(post) = self.posts.iter_mut().find(|post| post.id == post_id) {
+            post.parent = parent;
+        }
+    }
+
+    /// Number of `host_query_posts` calls so far.
+    pub(crate) fn query_count(&self) -> usize {
+        self.query_count
+    }
+
+    /// Captured `(url, status)` from the first `host_redirect` call.
+    pub(crate) fn redirect(&self) -> Option<(&str, u16)> {
+        self.redirect
+            .as_ref()
+            .map(|(url, status)| (url.as_str(), *status))
+    }
+}
+
+impl ExtensionContext for TestCtx {
+    fn extensions(&mut self) -> &mut ExtensionRegistry<Self> {
+        &mut self.ext
+    }
+    fn extensions_ref(&self) -> &ExtensionRegistry<Self> {
+        &self.ext
+    }
+}
+
+impl HookContext for TestCtx {
+    fn hooks(&mut self) -> &mut Hooks<Self> {
+        &mut self.hooks
+    }
+}
+
+impl Utf8Context for TestCtx {
+    type Error = OptionError;
+    fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+        Ok(Value::String(b"UTF-8".to_vec()))
+    }
+    fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+        &mut self.utf8_charset
+    }
+}
+
+impl EscapeContext for TestCtx {
+    fn entity_tables(&self) -> &EntityTables {
+        &self.entities
+    }
+}
+
+impl ProtocolContext for TestCtx {
+    fn protocol_state(&mut self) -> &mut ProtocolState {
+        &mut self.protocols
+    }
+}
+
+impl UrlContext for TestCtx {
+    fn url_entity_tables(&self) -> &EntityTables {
+        &self.entities
+    }
+}
+
+impl KsesContext for TestCtx {
+    fn kses_state(&mut self) -> &mut KsesState<Self::Error> {
+        &mut self.kses
+    }
+}
+
+impl wprs_sdk::core_formatting::OptionSanitizeContext for TestCtx {}
+
+impl OptionsContext for TestCtx {
+    fn cache(&mut self) -> &mut ObjectCache {
+        &mut self.cache
+    }
+    fn option_flags(&self) -> Flags {
+        Flags::default()
+    }
+    fn option_rows(&mut self, _autoload: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+        Ok(self
+            .options
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
+    }
+    fn option_rows_named(&mut self, names: &[Vec<u8>]) -> Result<Rows, OptionError> {
+        Ok(names
+            .iter()
+            .filter_map(|n| self.options.get(n).map(|v| (n.clone(), v.clone())))
+            .collect())
+    }
+    fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+        Ok(self.options.get(name).cloned())
+    }
+}
+
+impl OptionsWriteContext for TestCtx {
+    fn insert_option_row(
+        &mut self,
+        name: &[u8],
+        value: &[u8],
+        _autoload: &[u8],
+    ) -> Result<bool, OptionError> {
+        if self.options.contains_key(name) {
+            return Ok(false);
+        }
+        self.options.insert(name.to_vec(), value.to_vec());
+        Ok(true)
+    }
+    fn update_option_row(
+        &mut self,
+        name: &[u8],
+        value: &[u8],
+        _autoload: Option<&[u8]>,
+    ) -> Result<bool, OptionError> {
+        let changed = self.options.get(name).map(Vec::as_slice) != Some(value);
+        self.options.insert(name.to_vec(), value.to_vec());
+        Ok(changed)
+    }
+    fn delete_option_row(&mut self, name: &[u8]) -> Result<bool, OptionError> {
+        Ok(self.options.remove(name).is_some())
+    }
+    fn option_autoload(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+        Ok(self.options.contains_key(name).then(|| b"auto".to_vec()))
+    }
+    fn autoload_candidates(
+        &mut self,
+        names: &[Vec<u8>],
+        _values: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, OptionError> {
+        Ok(names
+            .iter()
+            .filter(|n| self.options.contains_key(*n))
+            .cloned()
+            .collect())
+    }
+    fn set_autoload_rows(
+        &mut self,
+        _names: &[Vec<u8>],
+        _autoload: &[u8],
+    ) -> Result<bool, OptionError> {
+        Ok(true)
+    }
+}
+
+impl PluginHost for TestCtx {
+    fn host_site_url(&mut self) -> String {
+        "http://example.com".into()
+    }
+    fn host_admin_url(&mut self, path: &str) -> String {
+        format!("http://example.com/wp-admin/{path}")
+    }
+    fn host_current_user_can(&mut self, cap: &str) -> bool {
+        self.caps.contains(cap)
+    }
+    fn host_create_nonce(&mut self, action: &str) -> String {
+        format!("nonce:{action}")
+    }
+    fn host_verify_nonce(&mut self, nonce: &str, action: &str) -> bool {
+        nonce == format!("nonce:{action}")
+    }
+    fn host_shared_state(&self) -> &SharedStateMap {
+        &self.shared_state
+    }
+    fn host_get_post_meta(&mut self, post_id: i64, key: &str) -> Option<String> {
+        self.postmeta.get(&(post_id, key.to_owned())).cloned()
+    }
+    fn host_update_post_meta(
+        &mut self,
+        post_id: i64,
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        self.postmeta
+            .insert((post_id, key.to_owned()), value.to_owned());
+        Ok(())
+    }
+    fn host_delete_post_meta(&mut self, post_id: i64, key: &str) -> Result<(), String> {
+        self.postmeta.remove(&(post_id, key.to_owned()));
+        Ok(())
+    }
+    fn host_post_summary(&mut self, post_id: i64) -> Option<HostPostSummary> {
+        self.posts
+            .iter()
+            .find(|post| post.id == post_id)
+            .map(|post| HostPostSummary {
+                id: post.id,
+                title: post.title.clone(),
+                slug: post.slug.clone(),
+                url: post.url.clone(),
+                post_type: post.post_type.clone(),
+                status: post.status.clone(),
+            })
+    }
+    fn host_list_posts(&mut self, limit: usize) -> Vec<HostPostSummary> {
+        let mut list: Vec<HostPostSummary> = self
+            .posts
+            .iter()
+            .map(|post| HostPostSummary {
+                id: post.id,
+                title: post.title.clone(),
+                slug: post.slug.clone(),
+                url: post.url.clone(),
+                post_type: post.post_type.clone(),
+                status: post.status.clone(),
+            })
+            .collect();
+        list.sort_by_key(|post| post.id);
+        list.truncate(limit);
+        list
+    }
+    fn host_redirect(&mut self, url: &str, status: u16) {
+        // WordPress keeps the first pending redirect for the request.
+        if self.redirect.is_none() && !url.is_empty() && (300..=399).contains(&status) {
+            self.redirect = Some((url.to_owned(), status));
+        }
+    }
+    fn host_query_posts(&mut self, query: &HostPostQuery) -> Vec<HostPostSummary> {
+        self.query_count += 1;
+        let limit = query.limit.max(1);
+        let mut matches: Vec<&MockPost> = self
+            .posts
+            .iter()
+            .filter(|post| post.status == "publish")
+            .filter(|post| post.post_type == query.post_type)
+            .filter(|post| query.slug.as_ref().is_none_or(|slug| &post.slug == slug))
+            .filter(|post| query.post_parent.is_none_or(|parent| post.parent == parent))
+            .filter(|post| match (&query.meta_key, &query.meta_value) {
+                (Some(key), Some(value)) => self
+                    .postmeta
+                    .get(&(post.id, key.clone()))
+                    .is_some_and(|stored| stored == value),
+                (Some(key), None) => self.postmeta.contains_key(&(post.id, key.clone())),
+                _ => true,
+            })
+            .collect();
+        // The runtime orders by `menu_order ID ASC`; `menu_order` is 0 here.
+        matches.sort_by_key(|post| post.id);
+        matches
+            .into_iter()
+            .take(limit)
+            .map(|post| HostPostSummary {
+                id: post.id,
+                title: post.title.clone(),
+                slug: post.slug.clone(),
+                url: post.url.clone(),
+                post_type: post.post_type.clone(),
+                status: post.status.clone(),
+            })
+            .collect()
+    }
+    fn host_theme_json_dirs(&mut self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
