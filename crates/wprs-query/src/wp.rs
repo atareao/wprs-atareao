@@ -1,6 +1,6 @@
 //! wp-includes/class-wp.php::parse_request, query_posts and handle_404 for a
-//! plain-permalink site. Rewrite-rule matching is not ported: a configured
-//! permalink structure is an explicit error.
+//! single site. Rewrite-rule matching (`match_rewrite`) is ported, including
+//! plugin rules merged on top of the option-derived base.
 use crate::rewrite::{Rewrite, match_rule, wp_rewrite_rules};
 use crate::wp_query::{WpQuery, post_field, queried_term_exists};
 use crate::{QueryContext, QueryError, empty, get, int, key, php_string, text};
@@ -147,20 +147,28 @@ impl Wp {
         for (i, name) in PUBLIC_QUERY_VARS.iter().enumerate() {
             list.insert(Key::Int(i as i64), text(name.as_bytes()));
         }
-        let public: Vec<Vec<u8>> = match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
-            Value::Array(list) => list
-                .iter()
-                .filter_map(|(_, v)| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => {
-                return Err(QueryError::Unsupported(
-                    "non-array query_vars filter result",
-                ));
+        let mut public: Vec<Vec<u8>> =
+            match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
+                Value::Array(list) => list
+                    .iter()
+                    .filter_map(|(_, v)| match v {
+                        Value::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => {
+                    return Err(QueryError::Unsupported(
+                        "non-array query_vars filter result",
+                    ));
+                }
+            };
+        // Plugin query vars must survive so plugin rules are not discarded.
+        for var in ctx.plugin_query_vars() {
+            let bytes = var.as_bytes();
+            if !public.iter().any(|v| v == bytes) {
+                public.push(bytes.to_vec());
             }
-        };
+        }
         let post_type_vars: Vec<(&str, &str)> = registry::POST_TYPES
             .iter()
             .filter(|t| registry::is_post_type_viewable(t))

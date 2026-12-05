@@ -2167,6 +2167,10 @@ impl wprs_sdk::ExtensionContext for Ctx {
             wprs_php::Value::String(format!("wprs_plugin_shortcode_{tag}").into_bytes()),
         );
     }
+
+    fn register_query_var(&mut self, var: &str) {
+        self.plugin_extensions.register_query_var(var);
+    }
 }
 
 impl wprs_sdk::PluginHost for Ctx {

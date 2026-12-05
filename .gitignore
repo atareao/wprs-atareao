@@ -9,3 +9,7 @@
 /wp-content/uploads/
 /wp-content/cache/
 /wp-content/languages/
+
+# Local OpenCode session state and handoff notes.
+/.opencode/
+/HANDOFF.md

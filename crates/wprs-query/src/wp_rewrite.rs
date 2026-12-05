@@ -1,7 +1,8 @@
 //! wp-includes/class-wp-rewrite.php: permastructs and rewrite rule
 //! generation for the core registrations (category, post_tag and post_format
 //! permastructs, the REST and sitemap rules). Custom post types, extra
-//! endpoints and plugin rules do not exist in this port.
+//! endpoints and plugin rules registered through [`crate::QueryContext`] are
+//! merged on top of the cached option-derived base.
 use crate::{QueryContext, QueryError};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -73,6 +74,12 @@ pub struct Rewrite {
     replace: Vec<String>,
     query: Vec<String>,
     extra: Vec<Permastruct>,
+    /// `$extra_rules_top`: plugin rules checked before every core rule.
+    plugin_rules_top: Vec<(String, String)>,
+    /// `$extra_rules`: plugin rules appended after every core rule.
+    plugin_rules: Vec<(String, String)>,
+    /// `$non_wp_rules`: plugin rules whose target is not `index.php`.
+    plugin_non_wp_rules: Vec<(String, String)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,9 +183,45 @@ pub fn filter_taxonomy_base(base: &str) -> String {
 }
 
 impl Rewrite {
-    /// WP_Rewrite::init() plus the registrations of create_initial_taxonomies,
-    /// WP_Sitemaps and the REST API for the stored options.
+    /// Load `$wp_rewrite` for this request: the option-derived cache-safe base
+    /// plus any rewrite rules, tags and permastructs that active plugins
+    /// registered through [`crate::QueryContext::plugin_rewrite_extras`].
     pub fn load<C: QueryContext>(ctx: &mut C) -> Result<Arc<Self>, QueryError> {
+        let base = Self::load_base(ctx)?;
+        let Some(extras) = ctx.plugin_rewrite_extras() else {
+            return Ok(base);
+        };
+        Ok(Self::apply_plugin_extras(base, extras))
+    }
+
+    /// Merge a request's plugin [`crate::rewrite_functions::RewriteExtras`] into
+    /// a `Rewrite`. `Arc::make_mut` clones the shared cache entry, so the
+    /// option-derived base handed out by the object cache is never mutated.
+    fn apply_plugin_extras(
+        base: Arc<Self>,
+        extras: &crate::rewrite_functions::RewriteExtras,
+    ) -> Arc<Self> {
+        if extras.is_empty() {
+            return base;
+        }
+        let mut built = base;
+        let rw = Arc::make_mut(&mut built);
+        for (tag, regex, query) in &extras.tags {
+            rw.add_rewrite_tag(tag, regex, query);
+        }
+        for (name, structure, with_front, ep_mask) in &extras.permastructs {
+            rw.add_permastruct_args(name, structure, *with_front, *ep_mask);
+        }
+        // Plugin rules registered with add_rewrite_rule().
+        rw.plugin_rules_top = extras.extra_rules_top.clone();
+        rw.plugin_rules = extras.extra_rules.clone();
+        rw.plugin_non_wp_rules = extras.non_wp_rules.clone();
+        built
+    }
+
+    /// The option-derived `WP_Rewrite`, cached per request and in the shared
+    /// object cache. Never carries plugin extras.
+    fn load_base<C: QueryContext>(ctx: &mut C) -> Result<Arc<Self>, QueryError> {
         let flags = ctx.option_flags();
         let cache_eligible = !flags.installing
             && !flags.setup_config_defined
@@ -240,6 +283,7 @@ impl Rewrite {
             Some(cache) => cache.resolve(post_version, settings),
             None => settings.build(),
         };
+
         if cache_eligible {
             ctx.cache()
                 .set_options_derived("wp_rewrite", Arc::clone(&built));
@@ -274,6 +318,9 @@ impl Rewrite {
             replace: Vec::new(),
             query: Vec::new(),
             extra: Vec::new(),
+            plugin_rules_top: Vec::new(),
+            plugin_rules: Vec::new(),
+            plugin_non_wp_rules: Vec::new(),
         };
         rw.front = match permalink_structure.find('%') {
             Some(i) => permalink_structure[..i].to_string(),
@@ -405,6 +452,12 @@ impl Rewrite {
             .iter()
             .map(|p| (p.name.as_str(), p.structure.as_str(), p.ep_mask))
             .collect()
+    }
+
+    /// `$non_wp_rules`: plugin rules whose target is not `index.php`. WordPress
+    /// keeps them out of `rewrite_rules()`; they feed the redirect generator.
+    pub fn non_wp_rules(&self) -> &[(String, String)] {
+        &self.plugin_non_wp_rules
     }
 
     /// `WP_Rewrite::page_rewrite_rules()`: `%pagename%` is `(.?.+?)` while
@@ -803,7 +856,8 @@ impl Rewrite {
             return Ok(Rules::default());
         }
         let index = self.index;
-        let mut rules = Rules::default();
+        // $extra_rules_top (plugin rules) are checked before every core rule.
+        let mut rules = Rules(self.plugin_rules_top.clone());
         let mut top = Rules::default();
         let add = |r: &mut Rules, k: String, v: String| r.set(k, v);
         // rest_api_register_rewrites, then WP_Sitemaps::register_rewrites.
@@ -978,6 +1032,9 @@ impl Rewrite {
             rules.merge(post_rewrite);
             rules.merge(page_rewrite);
         }
+        // $extra_rules are appended after every core rule. $non_wp_rules are
+        // kept out of the rule set, as WordPress does (they feed redirects).
+        rules.merge(Rules(self.plugin_rules.clone()));
         Ok(rules)
     }
 }
@@ -1242,5 +1299,239 @@ mod tests {
             assert!(Arc::ptr_eq(&original, &cache.get_by_version(2).unwrap()));
             assert!(!Arc::ptr_eq(&original, &cache.resolve(Some(3), changed)));
         }
+    }
+
+    #[test]
+    fn plugin_rules_top_precede_core_and_extra_rules_follow() {
+        let mut rw = Rewrite::new("/%postname%/", "", "", 0, true);
+        rw.plugin_rules_top
+            .push(("^plugin-top/?$".into(), "index.php?plugin_top=1".into()));
+        rw.plugin_rules.push((
+            "^plugin-bottom/?$".into(),
+            "index.php?plugin_bottom=1".into(),
+        ));
+        rw.plugin_non_wp_rules
+            .push(("^external/?$".into(), "https://example.com/".into()));
+
+        let rules = rw.rewrite_rules();
+        let keys: Vec<&str> = rules.0.iter().map(|(k, _)| k.as_str()).collect();
+
+        // $extra_rules_top is checked before every core rule.
+        let top_pos = keys
+            .iter()
+            .position(|k| *k == "^plugin-top/?$")
+            .expect("plugin top rule present");
+        assert_eq!(top_pos, 0, "plugin top rule must be first");
+
+        // A core postname rule is generated and follows the plugin top rule.
+        let core_pos = keys
+            .iter()
+            .position(|k| k.contains("([^/]+)"))
+            .expect("core postname rule present");
+        assert!(top_pos < core_pos, "plugin top rule precedes core rules");
+
+        // $extra_rules is appended after every core rule.
+        let bottom_pos = keys
+            .iter()
+            .position(|k| *k == "^plugin-bottom/?$")
+            .expect("plugin bottom rule present");
+        assert!(
+            core_pos < bottom_pos,
+            "plugin bottom rule follows core rules"
+        );
+
+        // $non_wp_rules never appear in rewrite_rules() (WordPress keeps them
+        // for the redirect generator) but stay available via the accessor.
+        assert!(
+            !keys.contains(&"^external/?$"),
+            "non-wp rule must not leak into rewrite_rules()"
+        );
+        assert!(
+            rw.non_wp_rules()
+                .iter()
+                .any(|(k, v)| k == "^external/?$" && v == "https://example.com/"),
+            "non-wp rule is exposed by non_wp_rules()"
+        );
+    }
+
+    #[test]
+    fn plugin_rules_are_absent_from_the_plain_permalink_rule_set() {
+        // Empty permalink structure returns no rules at all, as WordPress does;
+        // plugin rules never leak into the rule set of a plain-permalink site.
+        let mut rw = Rewrite::new("", "", "", 0, true);
+        rw.plugin_rules_top
+            .push(("^plugin-top/?$".into(), "index.php?plugin_top=1".into()));
+        assert!(rw.rewrite_rules().0.is_empty());
+    }
+
+    #[test]
+    fn apply_plugin_extras_with_only_rules_does_not_require_permastructs() {
+        // Regression: a plugin that only calls add_rewrite_rule() (no
+        // permastruct/tag) must still inject its rules into the rule set.
+        let base = Arc::new(Rewrite::new("/%postname%/", "", "", 0, true));
+        let mut extras = crate::rewrite_functions::RewriteExtras::default();
+        crate::rewrite_functions::add_rewrite_rule(
+            &mut extras,
+            "^tutorial/([^/]+)/([0-9]+)/?$",
+            "index.php?capitulo=$matches[2]&tutorial_slug=$matches[1]",
+            "top",
+        );
+        let built = Rewrite::apply_plugin_extras(Arc::clone(&base), &extras);
+
+        let keys: Vec<String> = built
+            .rewrite_rules()
+            .0
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys.first().map(String::as_str),
+            Some("^tutorial/([^/]+)/([0-9]+)/?$"),
+            "rule-only extras are applied at the top"
+        );
+        // Base stays clean (make_mut cloned it).
+        assert!(
+            !base
+                .rewrite_rules()
+                .0
+                .iter()
+                .any(|(k, _)| k.starts_with("^tutorial/"))
+        );
+    }
+
+    #[test]
+    fn apply_plugin_extras_with_no_entries_returns_the_same_arc() {
+        let base = Arc::new(Rewrite::new("/%postname%/", "", "", 0, true));
+        let extras = crate::rewrite_functions::RewriteExtras::default();
+        let built = Rewrite::apply_plugin_extras(Arc::clone(&base), &extras);
+        assert!(Arc::ptr_eq(&base, &built), "no extras -> no clone");
+    }
+
+    #[test]
+    fn plugin_tag_and_permastruct_are_applied_to_a_cloned_rewrite() {
+        // Simulate load(): extras applied through Arc::make_mut on a cached base.
+        let base = Arc::new(Rewrite::new("/%postname%/", "", "", 0, true));
+        let mut built = Arc::clone(&base);
+        let rw = Arc::make_mut(&mut built);
+        rw.add_rewrite_tag("%tutorial_slug%", "([^/]+)", "tutorial_slug=");
+        rw.add_permastruct_args("tutorial", "tutorial/%tutorial_slug%", true, 1);
+
+        // The clone carries the plugin tag and permastruct.
+        assert!(rw.extra_permastruct("tutorial").is_some());
+        let rules = rw.rewrite_rules();
+        assert!(
+            rules
+                .0
+                .iter()
+                .any(|(k, v)| k.contains("tutorial") && v.contains("tutorial_slug=")),
+            "plugin permastruct generates a matching rule"
+        );
+
+        // The cached base is untouched (refcount > 1 -> make_mut cloned).
+        assert!(base.extra_permastruct("tutorial").is_none());
+        assert!(
+            !base
+                .rewrite_rules()
+                .0
+                .iter()
+                .any(|(k, _)| k.contains("tutorial"))
+        );
+    }
+
+    #[test]
+    fn rewrite_tag_with_colon_regex_round_trips_through_extras() {
+        use crate::rewrite_functions::{add_permastruct_extras, add_rewrite_tag_extras};
+
+        let base = Arc::new(Rewrite::new("/%postname%/", "", "", 0, true));
+        let mut extras = crate::rewrite_functions::RewriteExtras::default();
+        // Regex containing ':' must survive verbatim (no splitn on ':').
+        add_rewrite_tag_extras(&mut extras, "%video_time%", r"(\d+:\d+)", "video_time=");
+        // A legitimate permastruct literally named "tag" must not be a tag.
+        add_permastruct_extras(&mut extras, "tag", "taglabel/%postname%", true, 0);
+        // Use the tag in a permastruct so a rule is generated for it.
+        add_permastruct_extras(&mut extras, "video", "video/%video_time%", true, 0);
+
+        assert_eq!(extras.tags.len(), 1);
+        assert_eq!(extras.permastructs.len(), 2);
+
+        let built = Rewrite::apply_plugin_extras(Arc::clone(&base), &extras);
+
+        // The colon-bearing regex is registered as a tag, intact.
+        let index = built
+            .rewrite_code()
+            .iter()
+            .position(|c| c == "%video_time%")
+            .expect("tag registered");
+        assert_eq!(built.rewrite_replace()[index], r"(\d+:\d+)");
+        assert_eq!(built.query_replace()[index], "video_time=");
+
+        // A generated rule carries the full regex and the query var.
+        assert!(
+            built
+                .rewrite_rules()
+                .0
+                .iter()
+                .any(|(k, v)| { k.contains(r"(\d+:\d+)") && v.contains("video_time=") }),
+            "tag rule generated with the colon-containing regex: {:?}",
+            built.rewrite_rules()
+        );
+
+        // The permastruct named "tag" is a permastruct, not a rewrite tag.
+        assert!(built.extra_permastruct("tag").is_some());
+        assert!(built.extra_permastruct("video").is_some());
+
+        // The cached base stays untouched.
+        assert!(!base.rewrite_code().iter().any(|c| c == "%video_time%"));
+    }
+
+    #[test]
+    fn plugin_extras_never_mutate_the_cached_base() {
+        use crate::rewrite_functions::{RewriteExtras, add_rewrite_rule};
+
+        let base = Arc::new(Rewrite::new("/%postname%/", "", "", 0, true));
+        // What the object cache hands out on every request.
+        let cached = Arc::clone(&base);
+
+        let mut extras_a = RewriteExtras::default();
+        add_rewrite_rule(
+            &mut extras_a,
+            r"^a/(\d+)/?$",
+            "index.php?plugin_a=$matches[1]",
+            "top",
+        );
+        let mut extras_b = RewriteExtras::default();
+        add_rewrite_rule(
+            &mut extras_b,
+            r"^b/(\d+)/?$",
+            "index.php?plugin_b=$matches[1]",
+            "top",
+        );
+
+        let a = Rewrite::apply_plugin_extras(Arc::clone(&cached), &extras_a);
+        assert!(Arc::ptr_eq(&cached, &base));
+        assert!(
+            base.rewrite_rules()
+                .0
+                .iter()
+                .all(|(k, _)| !k.starts_with("^a/"))
+        );
+
+        let b = Rewrite::apply_plugin_extras(Arc::clone(&cached), &extras_b);
+        assert!(
+            base.rewrite_rules()
+                .0
+                .iter()
+                .all(|(k, _)| !k.starts_with("^b/"))
+        );
+
+        let keys = |rw: &Rewrite| -> Vec<String> {
+            rw.rewrite_rules().0.into_iter().map(|(k, _)| k).collect()
+        };
+        let ka = keys(&a);
+        let kb = keys(&b);
+        assert!(ka.iter().any(|k| k == r"^a/(\d+)/?$"));
+        assert!(kb.iter().any(|k| k == r"^b/(\d+)/?$"));
+        assert!(!ka.iter().any(|k| k == r"^b/(\d+)/?$"));
+        assert_ne!(ka, kb, "distinct extras produce distinct rule sets");
     }
 }
