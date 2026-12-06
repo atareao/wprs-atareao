@@ -1,0 +1,109 @@
+/**
+ * Tests de `timestamp.js` (conversión de timestamps Unix, humano relativo).
+ *
+ * Ejecutar con: `node --test wp-content/plugins/atareao-functionality/blocks/timestamp-helper/timestamp.test.cjs`
+ * Sin red, sin navegador, sin dependencias.
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const timestamp = require('./timestamp.js');
+
+/** Reloj de referencia de los vectores compartidos Rust/JS: 2027-01-15T08:00:00Z. */
+const NOW = 1800000000;
+
+/** Reloj de referencia del SSR: 2026-12-06T00:00:00Z. */
+const SSR_NOW = 1796515200;
+
+test('VALID_FORMATS es exacto y en orden', () => {
+    assert.deepEqual(timestamp.VALID_FORMATS, ['iso', 'rfc2822', 'unix', 'human']);
+});
+
+test('humanize reproduce los vectores compartidos Rust/JS', () => {
+    const vectors = [
+        [0, 'ahora mismo'],
+        [10, 'ahora mismo'],
+        [59, 'hace 59 segundos'],
+        [60, 'hace 1 minuto'],
+        [3599, 'hace 59 minutos'],
+        [3600, 'hace 1 hora'],
+        [86399, 'hace 23 horas'],
+        [86400, 'hace 1 día'],
+        [2592000, 'hace 1 mes'],
+        [31536000, 'hace 1 año'],
+        [63072000, 'hace 2 años']
+    ];
+
+    for (const [delta, expected] of vectors) {
+        assert.equal(
+            timestamp.humanize(NOW, NOW - delta),
+            expected,
+            'Δ=' + delta + ' s'
+        );
+    }
+});
+
+test('humanize aplica el mínimo de 1 segundo', () => {
+    assert.equal(timestamp.humanize(NOW, NOW - 1), 'hace 1 segundo');
+});
+
+test('humanize describe el futuro con `dentro de`', () => {
+    assert.equal(timestamp.humanize(NOW, NOW + 90000), 'dentro de 1 día');
+    assert.equal(timestamp.humanize(NOW, NOW + 3600), 'dentro de 1 hora');
+});
+
+test('toUnix trunca hacia cero y devuelve enteros', () => {
+    assert.equal(timestamp.toUnix(1704067200), 1704067200);
+    assert.equal(timestamp.toUnix(-86400.9), -86400);
+});
+
+test('toIso respeta la zona IANA y cae a UTC si es inválida', () => {
+    assert.equal(timestamp.toIso(1704067200, 'UTC'), '2024-01-01T00:00:00Z');
+    assert.equal(
+        timestamp.toIso(1704067200, 'Europe/Madrid'),
+        '2024-01-01T01:00:00+01:00'
+    );
+    assert.equal(timestamp.toIso(1704067200, '<script>'), '2024-01-01T00:00:00Z');
+    assert.equal(timestamp.toIso(-86400, 'UTC'), '1969-12-31T00:00:00Z');
+});
+
+test('toRfc2822 respeta la zona IANA', () => {
+    assert.equal(
+        timestamp.toRfc2822(1704067200, 'UTC'),
+        'Mon, 01 Jan 2024 00:00:00 +0000'
+    );
+    assert.equal(
+        timestamp.toRfc2822(1704067200, 'Europe/Madrid'),
+        'Mon, 01 Jan 2024 01:00:00 +0100'
+    );
+});
+
+test('formatAll devuelve las cuatro representaciones y la principal', () => {
+    assert.deepEqual(timestamp.formatAll(1704067200, 'UTC', SSR_NOW), {
+        unix: 1704067200,
+        iso: '2024-01-01T00:00:00Z',
+        rfc2822: 'Mon, 01 Jan 2024 00:00:00 +0000',
+        human: 'hace 2 años',
+        primary: 'human'
+    });
+});
+
+test('formatAll marca como principal el formato pedido', () => {
+    assert.equal(
+        timestamp.formatAll(1704067200, 'UTC', SSR_NOW, 'iso').primary,
+        'iso'
+    );
+});
+
+test('formatAll no lanza con basura y sanea los valores', () => {
+    let result;
+    assert.doesNotThrow(() => {
+        result = timestamp.formatAll('no-es-numero', '<script>', SSR_NOW);
+    });
+
+    assert.equal(result.unix, 0);
+    assert.equal(result.iso, '1970-01-01T00:00:00Z');
+    assert.match(result.human, /^hace \d+ años$/);
+});

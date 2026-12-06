@@ -102,15 +102,17 @@ El parseo de atributos DEBE ser total: nunca entra en pánico y nunca permite in
 
 El texto relativo DEBE calcularse con una función pura `humanize(now_unix, ts_unix) -> String` con estas reglas, en español:
 
-| Δ = |now − ts| | Texto |
-|---|---|---|
-| < 45 s | `ahora mismo` |
-| < 60 min | `hace N segundo(s)` — N = Δ s, mínimo 1 |
-| < 24 h | `hace N minuto(s)` |
-| < 30 d | `hace N hora(s)` |
-| < 365 d | `hace N día(s)` |
-| < 730 d | `hace N mes(es)` — N = Δ d / 30 |
-| resto | `hace N año(s)` — N = Δ d / 365 |
+| Δ = |now − ts| (segundos) | Texto |
+|---|---|
+| < 45 | `ahora mismo` |
+| < 60 | `hace N segundo(s)` — N = Δ, mínimo 1 |
+| < 3 600 | `hace N minuto(s)` — N = Δ / 60 |
+| < 86 400 | `hace N hora(s)` — N = Δ / 3 600 |
+| < 2 592 000 (30 d) | `hace N día(s)` — N = Δ / 86 400 |
+| < 31 536 000 (365 d) | `hace N mes(es)` — N = Δ / 2 592 000 |
+| resto | `hace N año(s)` — N = Δ / 31 536 000 |
+
+Los umbrales son **excluyentes y monótonos**: cada fila se evalúa solo si no se cumplió la anterior, y la división es entera por truncamiento (así Δ = 90 000 s → `hace 1 día` y Δ = 2 592 000 s → `hace 1 mes`).
 
 Si `ts > now`, el texto es `dentro de N <unidad>` con las mismas unidades. Singular con N = 1, plural en otro caso; `mes` → `meses`.
 
@@ -140,7 +142,7 @@ Todos los scripts DEBEN declarar `deps: &[]` (el printer de tema clásico rechaz
 - **When** se enumeran sus assets
 - **Then** los cuatro handles de la tabla existen una sola vez, con su `src`, `scope` y `for_block`
 - **And** el índice de `atareao-timestamp-timestamp` es menor que el de `atareao-timestamp-editor-script` y el de `atareao-timestamp-view-script`
-- **And** cada `src` existe en disco y, servido por el plugin, responde con el MIME `text/javascript` o `text/css` correspondiente
+- **And** cada `src` existe en disco y, servido por el plugin, responde con el MIME del runtime (`application/javascript` para scripts, `text/css; charset=UTF-8` para estilos, según `crates/wprs-runtime/src/server/assets.rs`)
 
 ### Requirement: Editor y refresco en cliente
 

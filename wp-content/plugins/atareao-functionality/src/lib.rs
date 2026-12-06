@@ -51,6 +51,7 @@ pub mod opengist;
 pub mod podcast_player;
 pub mod rest_fields;
 pub mod rewrites;
+pub mod timestamp_helper;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -103,6 +104,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         admin_pages::register(cx);
         opengist::register_opengist_render_callback(cx);
         crontab_helper::register_crontab_render_callback(cx);
+        timestamp_helper::register_timestamp_render_callback(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -131,6 +133,17 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
     }
 
     fn assets(&self) -> Vec<Asset> {
+        Self::asset_defs()
+    }
+}
+
+impl AtareaoFunctionalityPlugin {
+    /// Assets contributed by the plugin, independent of the host context.
+    ///
+    /// [`Plugin::assets`] delegates here: the list depends only on the plugin
+    /// and not on `C`, so exposing it context-free lets integration tests check
+    /// the asset contract without building a runtime `Ctx`.
+    pub fn asset_defs() -> Vec<Asset> {
         vec![
             Asset::Script(ScriptAsset {
                 handle: "atareao-opengist-editor-script",
