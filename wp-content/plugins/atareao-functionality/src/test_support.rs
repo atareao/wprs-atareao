@@ -78,6 +78,8 @@ pub(crate) struct TestCtx {
     redirect: Option<(String, u16)>,
     current_post_id: Option<i64>,
     writes: Vec<(i64, String, String)>,
+    fail_option_writes: bool,
+    autoload_writes: Vec<(String, String)>,
 }
 
 impl TestCtx {
@@ -103,6 +105,8 @@ impl TestCtx {
             redirect: None,
             current_post_id: None,
             writes: Vec::new(),
+            fail_option_writes: false,
+            autoload_writes: Vec::new(),
         }
     }
 
@@ -148,6 +152,16 @@ impl TestCtx {
     /// Grant a capability so `host_current_user_can(cap)` returns `true`.
     pub(crate) fn grant_cap(&mut self, cap: &str) {
         self.caps.insert(cap.to_owned());
+    }
+
+    /// Make every `wp_options` write fail, exercising save-error paths.
+    pub(crate) fn fail_option_writes(&mut self) {
+        self.fail_option_writes = true;
+    }
+
+    /// `(option name, autoload mode)` for every write that set a mode.
+    pub(crate) fn autoload_writes(&self) -> &[(String, String)] {
+        &self.autoload_writes
     }
 
     /// Every `host_update_post_meta` call as `(post_id, key, value)`.
@@ -246,6 +260,9 @@ impl OptionsWriteContext for TestCtx {
         value: &[u8],
         _autoload: &[u8],
     ) -> Result<bool, OptionError> {
+        if self.fail_option_writes {
+            return Err(OptionError::Database);
+        }
         if self.options.contains_key(name) {
             return Ok(false);
         }
@@ -256,8 +273,17 @@ impl OptionsWriteContext for TestCtx {
         &mut self,
         name: &[u8],
         value: &[u8],
-        _autoload: Option<&[u8]>,
+        autoload: Option<&[u8]>,
     ) -> Result<bool, OptionError> {
+        if self.fail_option_writes {
+            return Err(OptionError::Database);
+        }
+        if let Some(mode) = autoload {
+            self.autoload_writes.push((
+                String::from_utf8_lossy(name).into_owned(),
+                String::from_utf8_lossy(mode).into_owned(),
+            ));
+        }
         let changed = self.options.get(name).map(Vec::as_slice) != Some(value);
         self.options.insert(name.to_vec(), value.to_vec());
         Ok(changed)

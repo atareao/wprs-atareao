@@ -32,6 +32,9 @@ pub const MASTODON_NONCE_ACTION: &str = "atareao_mastodon_manage";
 /// Mastodon option key in `wp_options`.
 const MASTODON_OPTION_KEY: &str = "atareao_mastodon_settings";
 
+/// Capability required by every Atareao admin page.
+const REQUIRED_CAP: &str = "manage_options";
+
 /// Register the three admin pages in `wp-admin`.
 pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
     // Matrix
@@ -42,7 +45,7 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
                 slug: MATRIX_PAGE_SLUG.into(),
                 page_title: "Atareao Matrix".into(),
                 menu_title: "Matrix".into(),
-                capability: "manage_options".into(),
+                capability: REQUIRED_CAP.into(),
                 icon: "dashicons-networking".into(),
                 position: 82,
             },
@@ -58,7 +61,7 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
                 slug: POCKETID_PAGE_SLUG.into(),
                 page_title: "Atareao PocketID".into(),
                 menu_title: "PocketID".into(),
-                capability: "manage_options".into(),
+                capability: REQUIRED_CAP.into(),
                 icon: "dashicons-id".into(),
                 position: 83,
             },
@@ -74,7 +77,7 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
                 slug: MASTODON_PAGE_SLUG.into(),
                 page_title: "Atareao Mastodon".into(),
                 menu_title: "Mastodon".into(),
-                capability: "manage_options".into(),
+                capability: REQUIRED_CAP.into(),
                 icon: "dashicons-share-alt2".into(),
                 position: 84,
             },
@@ -85,6 +88,7 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
 
 /// Matrix settings structure stored as JSON in `wp_options`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct MatrixSettings {
     homeserver: String,
     room_id: String,
@@ -94,6 +98,7 @@ struct MatrixSettings {
 
 /// PocketID settings structure stored as JSON in `wp_options`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct PocketIDSettings {
     issuer_url: String,
     client_id: String,
@@ -103,6 +108,7 @@ struct PocketIDSettings {
 
 /// Mastodon settings structure stored as JSON in `wp_options`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct MastodonSettings {
     instance_url: String,
     client_id: String,
@@ -112,25 +118,62 @@ struct MastodonSettings {
     auto_toot: bool,
 }
 
-/// Load Matrix settings from `wp_options`.
-fn load_matrix_settings<C: AtareaoContext>(cx: &mut C) -> MatrixSettings {
-    match wprs_options::get(cx, MATRIX_OPTION_KEY, None) {
-        Ok(PhpValue::String(bytes)) => {
-            let json = String::from_utf8_lossy(&bytes);
-            serde_json::from_str(&json).unwrap_or_default()
+/// Decode a settings struct stored as JSON in `wp_options`.
+///
+/// The value normally arrives as the stored string, but an import or a
+/// migration can leave it already decoded by [`wprs_options::get`] into a PHP
+/// array/object. Both shapes are re-encoded to JSON before deserializing so a
+/// decoded row never silently falls back to defaults. Any parse failure keeps
+/// the page usable with defaults and logs a warning. Absent options (the
+/// `get` fallback `false`) decode to defaults without noise.
+fn decode_settings<T>(key: &str, value: PhpValue) -> T
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let json = match &value {
+        PhpValue::String(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        PhpValue::Array(_) | PhpValue::Object { .. } => wprs_php::encode_stored(&value)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok()),
+        PhpValue::Null | PhpValue::Bool(_) | PhpValue::Int(_) | PhpValue::Float(_) => {
+            return T::default();
         }
-        _ => MatrixSettings::default(),
+    };
+    let Some(json) = json else {
+        tracing::warn!(
+            option = key,
+            "atareao settings value is not valid UTF-8 JSON"
+        );
+        return T::default();
+    };
+    match serde_json::from_str(&json) {
+        Ok(settings) => settings,
+        Err(err) => {
+            tracing::warn!(option = key, error = %err, "corrupt atareao settings; using defaults");
+            T::default()
+        }
     }
 }
 
-/// Save Matrix settings to `wp_options`.
+/// Load Matrix settings from `wp_options`.
+fn load_matrix_settings<C: AtareaoContext>(cx: &mut C) -> MatrixSettings {
+    match wprs_options::get(cx, MATRIX_OPTION_KEY, None) {
+        Ok(value) => decode_settings(MATRIX_OPTION_KEY, value),
+        Err(err) => {
+            tracing::warn!(option = MATRIX_OPTION_KEY, error = %err, "cannot read Matrix settings");
+            MatrixSettings::default()
+        }
+    }
+}
+
+/// Save Matrix settings to `wp_options` (autoload disabled: it holds a token).
 fn save_matrix_settings<C: AtareaoContext>(
     cx: &mut C,
     settings: &MatrixSettings,
 ) -> Result<(), String> {
     let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     let value = PhpValue::String(json.into_bytes());
-    wprs_options::update(cx, MATRIX_OPTION_KEY, value, &PhpValue::Null)
+    wprs_options::update(cx, MATRIX_OPTION_KEY, value, &PhpValue::Bool(false))
         .map_err(|e| e.to_string())
         .map(|_| ())
 }
@@ -232,22 +275,22 @@ fn render_matrix_page<C: AtareaoContext>(
 /// Load PocketID settings from `wp_options`.
 fn load_pocketid_settings<C: AtareaoContext>(cx: &mut C) -> PocketIDSettings {
     match wprs_options::get(cx, POCKETID_OPTION_KEY, None) {
-        Ok(PhpValue::String(bytes)) => {
-            let json = String::from_utf8_lossy(&bytes);
-            serde_json::from_str(&json).unwrap_or_default()
+        Ok(value) => decode_settings(POCKETID_OPTION_KEY, value),
+        Err(err) => {
+            tracing::warn!(option = POCKETID_OPTION_KEY, error = %err, "cannot read PocketID settings");
+            PocketIDSettings::default()
         }
-        _ => PocketIDSettings::default(),
     }
 }
 
-/// Save PocketID settings to `wp_options`.
+/// Save PocketID settings to `wp_options` (autoload disabled: it holds a secret).
 fn save_pocketid_settings<C: AtareaoContext>(
     cx: &mut C,
     settings: &PocketIDSettings,
 ) -> Result<(), String> {
     let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     let value = PhpValue::String(json.into_bytes());
-    wprs_options::update(cx, POCKETID_OPTION_KEY, value, &PhpValue::Null)
+    wprs_options::update(cx, POCKETID_OPTION_KEY, value, &PhpValue::Bool(false))
         .map_err(|e| e.to_string())
         .map(|_| ())
 }
@@ -358,22 +401,22 @@ fn render_pocketid_page<C: AtareaoContext>(
 /// Load Mastodon settings from `wp_options`.
 fn load_mastodon_settings<C: AtareaoContext>(cx: &mut C) -> MastodonSettings {
     match wprs_options::get(cx, MASTODON_OPTION_KEY, None) {
-        Ok(PhpValue::String(bytes)) => {
-            let json = String::from_utf8_lossy(&bytes);
-            serde_json::from_str(&json).unwrap_or_default()
+        Ok(value) => decode_settings(MASTODON_OPTION_KEY, value),
+        Err(err) => {
+            tracing::warn!(option = MASTODON_OPTION_KEY, error = %err, "cannot read Mastodon settings");
+            MastodonSettings::default()
         }
-        _ => MastodonSettings::default(),
     }
 }
 
-/// Save Mastodon settings to `wp_options`.
+/// Save Mastodon settings to `wp_options` (autoload disabled: it holds secrets).
 fn save_mastodon_settings<C: AtareaoContext>(
     cx: &mut C,
     settings: &MastodonSettings,
 ) -> Result<(), String> {
     let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     let value = PhpValue::String(json.into_bytes());
-    wprs_options::update(cx, MASTODON_OPTION_KEY, value, &PhpValue::Null)
+    wprs_options::update(cx, MASTODON_OPTION_KEY, value, &PhpValue::Bool(false))
         .map_err(|e| e.to_string())
         .map(|_| ())
 }
@@ -494,7 +537,7 @@ fn render_mastodon_page<C: AtareaoContext>(
 /// Matrix page handler.
 fn handle_matrix_page<C: AtareaoContext>(cx: &mut C, req: &AdminPageRequest) -> AdminPageResponse {
     // Capability check
-    if !cx.security_current_user_can("manage_options") {
+    if !cx.security_current_user_can(REQUIRED_CAP) {
         return AdminPageResponse::Error {
             status: 403,
             message: "Sorry, you are not allowed to manage these settings.".into(),
@@ -525,8 +568,9 @@ fn handle_matrix_page<C: AtareaoContext>(cx: &mut C, req: &AdminPageRequest) -> 
         };
 
         if let Err(err) = save_matrix_settings(cx, &settings) {
-            let current = load_matrix_settings(cx);
-            return AdminPageResponse::Html(render_matrix_page(cx, &current, None, Some(&err)));
+            // Keep the posted draft on screen: the write failed, so the stored
+            // option is stale and reloading it would drop what the user typed.
+            return AdminPageResponse::Html(render_matrix_page(cx, &settings, None, Some(&err)));
         }
 
         return AdminPageResponse::Redirect(
@@ -550,7 +594,7 @@ fn handle_pocketid_page<C: AtareaoContext>(
     req: &AdminPageRequest,
 ) -> AdminPageResponse {
     // Capability check
-    if !cx.security_current_user_can("manage_options") {
+    if !cx.security_current_user_can(REQUIRED_CAP) {
         return AdminPageResponse::Error {
             status: 403,
             message: "Sorry, you are not allowed to manage these settings.".into(),
@@ -585,8 +629,9 @@ fn handle_pocketid_page<C: AtareaoContext>(
         };
 
         if let Err(err) = save_pocketid_settings(cx, &settings) {
-            let current = load_pocketid_settings(cx);
-            return AdminPageResponse::Html(render_pocketid_page(cx, &current, None, Some(&err)));
+            // Keep the posted draft on screen: the write failed, so the stored
+            // option is stale and reloading it would drop what the user typed.
+            return AdminPageResponse::Html(render_pocketid_page(cx, &settings, None, Some(&err)));
         }
 
         return AdminPageResponse::Redirect(cx.security_admin_url(&format!(
@@ -611,7 +656,7 @@ fn handle_mastodon_page<C: AtareaoContext>(
     req: &AdminPageRequest,
 ) -> AdminPageResponse {
     // Capability check
-    if !cx.security_current_user_can("manage_options") {
+    if !cx.security_current_user_can(REQUIRED_CAP) {
         return AdminPageResponse::Error {
             status: 403,
             message: "Sorry, you are not allowed to manage these settings.".into(),
@@ -656,8 +701,9 @@ fn handle_mastodon_page<C: AtareaoContext>(
         };
 
         if let Err(err) = save_mastodon_settings(cx, &settings) {
-            let current = load_mastodon_settings(cx);
-            return AdminPageResponse::Html(render_mastodon_page(cx, &current, None, Some(&err)));
+            // Keep the posted draft on screen: the write failed, so the stored
+            // option is stale and reloading it would drop what the user typed.
+            return AdminPageResponse::Html(render_mastodon_page(cx, &settings, None, Some(&err)));
         }
 
         return AdminPageResponse::Redirect(cx.security_admin_url(&format!(
@@ -1200,6 +1246,255 @@ mod tests {
                 assert!(message.contains("not allowed"));
             }
             _ => panic!("Expected Error response, got {:?}", resp),
+        }
+    }
+
+    #[test]
+    fn matrix_page_save_failure_rerenders_draft_with_error() {
+        let mut cx = TestCtx::new();
+        cx.grant_cap("manage_options");
+        cx.fail_option_writes();
+
+        register(&mut cx);
+
+        let page = cx
+            .extensions()
+            .find_admin_page(MATRIX_PAGE_SLUG)
+            .expect("Matrix admin page registered");
+
+        let post = make_post(&[
+            ("atareao_matrix_nonce", "nonce:atareao_matrix_manage"),
+            ("atareao_matrix_homeserver", "https://draft.example.com"),
+            ("atareao_matrix_room_id", "!draft:example.com"),
+            ("atareao_matrix_access_token", "draft_token"),
+            ("atareao_matrix_template", "Draft {title}"),
+        ]);
+
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "POST".into(),
+                post,
+                ..Default::default()
+            },
+        );
+
+        match resp {
+            AdminPageResponse::Html(html) => {
+                assert!(
+                    html.contains("<strong>Error:</strong>"),
+                    "missing error notice: {html}"
+                );
+                assert!(
+                    html.contains("value=\"https://draft.example.com\""),
+                    "draft homeserver must survive the failure: {html}"
+                );
+                assert!(
+                    html.contains("value=\"!draft:example.com\""),
+                    "draft room id must survive the failure: {html}"
+                );
+                assert!(
+                    html.contains("value=\"draft_token\""),
+                    "draft token must survive the failure: {html}"
+                );
+            }
+            other => panic!("Expected HTML response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matrix_page_get_escapes_stored_values() {
+        let mut cx = TestCtx::new();
+        cx.grant_cap("manage_options");
+        cx.set_option(
+            MATRIX_OPTION_KEY,
+            r#"{"homeserver":"https://matrix.example.com","room_id":"<script>\"'&","access_token":"token","template":""}"#,
+        );
+
+        register(&mut cx);
+
+        let page = cx
+            .extensions()
+            .find_admin_page(MATRIX_PAGE_SLUG)
+            .expect("Matrix admin page registered");
+
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "GET".into(),
+                ..Default::default()
+            },
+        );
+
+        match resp {
+            AdminPageResponse::Html(html) => {
+                assert!(
+                    !html.contains("<script>"),
+                    "stored value must not be emitted raw: {html}"
+                );
+                assert!(
+                    html.contains("&lt;script&gt;"),
+                    "missing &lt; escape: {html}"
+                );
+                assert!(html.contains("&quot;"), "missing &quot; escape: {html}");
+                assert!(html.contains("&#39;"), "missing &#39; escape: {html}");
+                assert!(html.contains("&amp;"), "missing &amp; escape: {html}");
+            }
+            other => panic!("Expected HTML response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_matrix_settings_accepts_decoded_json_array() {
+        let mut cx = TestCtx::new();
+        // A migration/import may leave the option already decoded by
+        // `wprs_options::get`; it must not fall back to defaults.
+        cx.set_option(
+            MATRIX_OPTION_KEY,
+            r#"{"homeserver":"https://matrix.example.com","room_id":"!room:example.com","access_token":"secret","template":"{title}"}"#,
+        );
+
+        let settings = load_matrix_settings(&mut cx);
+
+        assert_eq!(settings.homeserver, "https://matrix.example.com");
+        assert_eq!(settings.room_id, "!room:example.com");
+        assert_eq!(settings.access_token, "secret");
+        assert_eq!(settings.template, "{title}");
+    }
+
+    #[test]
+    fn pocketid_page_post_without_capability_returns_403() {
+        let mut cx = TestCtx::new();
+
+        register(&mut cx);
+
+        let page = cx
+            .extensions()
+            .find_admin_page(POCKETID_PAGE_SLUG)
+            .expect("PocketID admin page registered");
+
+        let post = make_post(&[("atareao_pocketid_nonce", "nonce:atareao_pocketid_manage")]);
+
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "POST".into(),
+                post,
+                ..Default::default()
+            },
+        );
+
+        match resp {
+            AdminPageResponse::Error { status, message } => {
+                assert_eq!(status, 403);
+                assert!(message.contains("not allowed"));
+            }
+            other => panic!("Expected Error response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mastodon_page_post_unchecked_auto_toot_round_trips() {
+        let mut cx = TestCtx::new();
+        cx.grant_cap("manage_options");
+
+        register(&mut cx);
+
+        let page = cx
+            .extensions()
+            .find_admin_page(MASTODON_PAGE_SLUG)
+            .expect("Mastodon admin page registered");
+
+        let enabled = make_post(&[
+            ("atareao_mastodon_nonce", "nonce:atareao_mastodon_manage"),
+            (
+                "atareao_mastodon_instance_url",
+                "https://mastodon.example.com",
+            ),
+            ("atareao_mastodon_auto_toot", "1"),
+        ]);
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "POST".into(),
+                post: enabled,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(resp, AdminPageResponse::Redirect(_)),
+            "expected redirect, got {resp:?}"
+        );
+        assert!(load_mastodon_settings(&mut cx).auto_toot);
+
+        // An unchecked checkbox is simply absent from the POST body.
+        let disabled = make_post(&[
+            ("atareao_mastodon_nonce", "nonce:atareao_mastodon_manage"),
+            (
+                "atareao_mastodon_instance_url",
+                "https://mastodon.example.com",
+            ),
+        ]);
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "POST".into(),
+                post: disabled,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(resp, AdminPageResponse::Redirect(_)),
+            "expected redirect, got {resp:?}"
+        );
+        assert!(
+            !load_mastodon_settings(&mut cx).auto_toot,
+            "unchecked auto_toot must be persisted as false"
+        );
+        assert_eq!(
+            cx.autoload_writes()
+                .last()
+                .map(|(name, mode)| (name.as_str(), mode.as_str())),
+            Some(("atareao_mastodon_settings", "off")),
+            "settings with secrets must not be autoloaded"
+        );
+    }
+
+    #[test]
+    fn mastodon_page_post_with_matrix_nonce_returns_403() {
+        let mut cx = TestCtx::new();
+        cx.grant_cap("manage_options");
+
+        register(&mut cx);
+
+        let page = cx
+            .extensions()
+            .find_admin_page(MASTODON_PAGE_SLUG)
+            .expect("Mastodon admin page registered");
+
+        let post = make_post(&[
+            ("atareao_mastodon_nonce", "nonce:atareao_matrix_manage"),
+            (
+                "atareao_mastodon_instance_url",
+                "https://mastodon.example.com",
+            ),
+        ]);
+
+        let resp = (page.handler)(
+            &mut cx,
+            &AdminPageRequest {
+                method: "POST".into(),
+                post,
+                ..Default::default()
+            },
+        );
+
+        match resp {
+            AdminPageResponse::Error { status, message } => {
+                assert_eq!(status, 403);
+                assert!(message.contains("Security check failed"));
+            }
+            other => panic!("Expected Error response, got {other:?}"),
         }
     }
 
