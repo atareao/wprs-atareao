@@ -402,26 +402,25 @@ fn push_dynamic(
             );
             continue;
         }
+        let collection = format!("/wp/v2/{rest_base}");
+        let item = format!("/wp/v2/{rest_base}/(?P<id>[\\d]+)");
+        // A partial collision is still a collision: the collection and the item
+        // are registered or dropped together (R1), never a lone item route.
+        if taken.contains(collection.as_str()) || taken.contains(item.as_str()) {
+            tracing::warn!(
+                type_name = name,
+                rest_base,
+                "skipping the dynamic REST routes of a content type that collide with an earlier route"
+            );
+            continue;
+        }
         // The patterns are interned once per process (the overlay itself is
         // installed once and its strings are already leaked).
         for (pattern, methods) in [
-            (
-                leak_route(format!("/wp/v2/{rest_base}")),
-                COLLECTION_METHODS,
-            ),
-            (
-                leak_route(format!("/wp/v2/{rest_base}/(?P<id>[\\d]+)")),
-                ITEM_METHODS,
-            ),
+            (leak_route(collection), COLLECTION_METHODS),
+            (leak_route(item), ITEM_METHODS),
         ] {
-            if !taken.insert(pattern) {
-                tracing::warn!(
-                    type_name = name,
-                    route = pattern,
-                    "skipping a dynamic REST route that collides with an earlier route"
-                );
-                continue;
-            }
+            taken.insert(pattern);
             entries.push(RouteEntry {
                 pattern,
                 methods,
@@ -523,6 +522,33 @@ mod tests {
                 "/wp/v2/temas",
                 r#"/wp/v2/temas/(?P<id>[\d]+)"#,
             ]
+        );
+    }
+
+    #[test]
+    fn a_partial_rest_base_collision_drops_the_whole_pair() {
+        let builtins = builtin_entries();
+        let entries = dynamic_entries(
+            &builtins,
+            [("tipos", "types"), ("podcast", "podcast")].into_iter(),
+            std::iter::empty(),
+        );
+        // `/wp/v2/types` is a builtin collection but its item route is not: the
+        // pair is dropped instead of registering a lone `/wp/v2/types/<id>`.
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.origin != RouteOrigin::PostType("tipos")),
+            "a partially colliding pair registered an entry: {:?}",
+            entries
+                .iter()
+                .map(|entry| entry.pattern)
+                .collect::<Vec<_>>()
+        );
+        let patterns: Vec<_> = entries.iter().map(|entry| entry.pattern).collect();
+        assert_eq!(
+            patterns,
+            vec!["/wp/v2/podcast", r#"/wp/v2/podcast/(?P<id>[\d]+)"#]
         );
     }
 

@@ -456,19 +456,6 @@ fn check_read_permission_depth<C: RestContext>(
     Ok(false)
 }
 
-/// The post type's `create_posts` capability (edit_posts / edit_pages).
-fn create_cap(ty: &PostType) -> &'static [u8] {
-    match ty.name {
-        "page" => b"edit_pages",
-        // The attachment type's create_posts capability.
-        "attachment" => b"upload_files",
-        // register_post_type( 'wp_block' ): create_posts => publish_posts.
-        "wp_block" => b"publish_posts",
-        "wp_navigation" | "nav_menu_item" => b"edit_theme_options",
-        _ => b"edit_posts",
-    }
-}
-
 pub(crate) fn get_items_permission<C: RestContext>(
     ctx: &mut C,
     ty: &PostType,
@@ -496,7 +483,9 @@ pub(crate) fn sanitize_statuses<C: RestContext>(
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     for status in q.statuses.iter().flatten() {
-        if status == default_status(ty) || crate::can(ctx, create_cap(ty), &[])? {
+        if status == default_status(ty)
+            || crate::can(ctx, type_cap(ty, "create_posts")?.as_bytes(), &[])?
+        {
             continue;
         }
         if status == b"private"
@@ -518,7 +507,7 @@ pub(crate) fn create_permission<C: RestContext>(
     ctx: &mut C,
     ty: &PostType,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
-    if crate::can(ctx, create_cap(ty), &[])? {
+    if crate::can(ctx, type_cap(ty, "create_posts")?.as_bytes(), &[])? {
         return Ok(Ok(()));
     }
     Ok(Err(RestErrorResponse {

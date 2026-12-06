@@ -19,7 +19,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{
-    EDITOR, NewPost, SUBSCRIBER, Site, body_array, body_json, body_object, expect_error,
+    AUTHOR, EDITOR, NewPost, SUBSCRIBER, Site, body_array, body_json, body_object, expect_error,
     expect_header, expect_items, expect_same_body, expect_status, insert_post, insert_term,
     insert_user, int_field, link_href, raw_title, text_field,
 };
@@ -150,6 +150,14 @@ fn dynamic_rest_routes_serve_plugin_content() {
 
     let site = Site::new("dynamic", |database, connection| {
         insert_user(database, connection, EDITOR, EDITOR_CAPS);
+        // An author role: `edit_posts` but neither `edit_podcasts` nor
+        // `edit_others_podcasts`, which is the podcast type's `create_posts`.
+        insert_user(
+            database,
+            connection,
+            AUTHOR,
+            &["read", "edit_posts", "publish_posts"],
+        );
         insert_user(database, connection, SUBSCRIBER, &["read"]);
         insert_post(
             database,
@@ -605,6 +613,42 @@ fn dynamic_rest_routes_serve_plugin_content() {
         text_field(tema, "href")?;
         Ok(())
     });
+
+    // R4: `create_posts` is the type's capability, not a hardcoded
+    // `edit_posts`: an author holding `edit_posts` but not `edit_podcasts`
+    // must neither create podcasts nor read their drafts.
+    checks.scenario("R4 the type's create_posts capability");
+    checks.check(
+        "an author without edit_podcasts cannot create a podcast",
+        || {
+            let reply = site.request(
+                "POST",
+                PODCASTS,
+                b"",
+                Some(br#"{"title":"x","content":"y","status":"draft"}"#),
+                Some(AUTHOR),
+            );
+            expect_error(&reply, 403, "rest_cannot_create")
+        },
+    );
+    checks.check(
+        "an author without edit_podcasts cannot filter by draft",
+        || {
+            let reply = site.request("GET", PODCASTS, b"status=draft", None, Some(AUTHOR));
+            // The collection `status` sanitizer rejects the value, which WP
+            // reports as rest_invalid_param with the nested error, not a bare
+            // 403.
+            expect_error(&reply, 400, "rest_invalid_param")?;
+            let body = body_json(&reply)?;
+            let nested = body["data"]["details"]["status"]["code"]
+                .as_str()
+                .ok_or_else(|| format!("missing data.details.status.code in {body}"))?;
+            if nested != "rest_forbidden_status" {
+                return Err(format!("unexpected nested status error in {body}"));
+            }
+            Ok(())
+        },
+    );
 
     // R4: writes honour the type's capabilities and supported fields. This runs
     // last: it mutates podcast 42 and builtin post 7.

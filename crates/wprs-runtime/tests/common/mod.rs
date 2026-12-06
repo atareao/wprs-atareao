@@ -50,6 +50,14 @@ pub const EDITOR: User = User {
     pass: "$P$Bharnesseditor",
 };
 
+/// An authenticated user that holds `edit_posts` but no capability of a CPT
+/// registered with its own `capability_type`.
+pub const AUTHOR: User = User {
+    id: 3,
+    login: "author",
+    pass: "$P$Bharnessauthor",
+};
+
 /// An authenticated user that holds `read` and nothing else.
 pub const SUBSCRIBER: User = User {
     id: 2,
