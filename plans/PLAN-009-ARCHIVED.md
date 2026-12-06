@@ -67,7 +67,7 @@ Que un CPT o taxonomía registrado en runtime por un plugin tenga rutas REST ope
 - [x] 6.4 `cargo fmt --all --check` y `cargo clippy --workspace --all-features -- -D warnings`.
 - [x] 7.1 `cargo test --workspace --all-features` 100 % verde sin editar tests existentes.
 - [x] 7.2 Integración de arranque con el CPT `atareao/podcast` (colección, ítem, escrituras, 404, `_links`).
-- [ ] 7.3 Auditoría `@rust-reviewer` y correcciones (auditoría T0.14 pasada; pendiente la re-auditoría de cierre).
+- [x] 7.3 Auditoría `@rust-reviewer` y correcciones (primera auditoría NO-GO con 2 bloqueantes; corregidos B1 create_cap y B2 caps de taxonomías; re-auditoría GO).
 - [x] 7.4 `openspec validate atareao-rest-dynamic-cpt-routes --strict` exit 0.
 
 ## 5. Verificación
@@ -82,3 +82,11 @@ openspec validate atareao-rest-dynamic-cpt-routes --strict
 ## 6. Entrega
 
 PR a `development` (`✨ feat(rest): rutas de CPTs y taxonomías dinámicos (T0.14)`, `Closes #4`), archivo del change, plan archivado como `plans/PLAN-009-ARCHIVED.md` y `HANDOFF.md` actualizado.
+
+## 7. Cierre
+
+- Change archivado: `openspec/changes/archive/2026-12-06-atareao-rest-dynamic-cpt-routes/` → spec viva en `openspec/specs/wprs-rest/dynamic-routes/spec.md`.
+- PR #28 fusionado en `development` (merge `aa94520`); issue #4 cerrado con comentario de trazabilidad.
+- Auditoría: `@rust-reviewer` NO-GO inicial (B1 `create_cap` ignoraba `capability_type`, B2 taxonomías de plugin sin caps en `wprs-auth`); ambos corregidos y re-auditados a GO. Colisión parcial de `rest_base` corregida también.
+- Verificación final: `cargo test --workspace --all-features` sin fallos, `cargo clippy --workspace --all-targets --all-features -- -D warnings` limpio, `cargo fmt --all --check` ok, `openspec validate atareao-rest-dynamic-cpt-routes --strict` válido.
+- Follow-ups: unificar handlers builtin/dinámicos; rutas de revisiones/autosaves de CPTs dinámicos; corregir R2 de `wprs-sdk-content-registry` al archivar `atareao-migration`.
