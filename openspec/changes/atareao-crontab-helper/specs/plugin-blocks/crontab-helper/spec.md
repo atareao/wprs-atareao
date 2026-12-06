@@ -32,7 +32,7 @@ El frontend SHALL pintar la expresión (SSR) y calcular/pintar las próximas N e
 - **THEN** el `view.js` calcula y muestra las próximas N ejecuciones basadas en esa TZ
 
 ### Requirement: Contrato de Assets
-El bloque SHALL definir 4 handles de assets con scopes correctos: `atareao-crontab-helper-editor-script` (Editor), `atareao-crontab-helper-editor-style` (Editor), `atareao-crontab-helper-style` (Both), y `atareao-crontab-helper-view-script` (Front). El `view-script` depende de `cronstrue` + calculador por orden de inserción, y no debe usar `onclick` inline.
+El bloque SHALL definir 6 handles de assets con scopes correctos: `atareao-crontab-helper-editor-script` (Editor), `atareao-crontab-helper-editor-style` (Editor), `atareao-crontab-helper-style` (Both), `atareao-crontab-helper-view-script` (Front), `atareao-crontab-helper-cronstrue` (Both), y `atareao-crontab-helper-cron` (Both). El `view-script` depende de `cronstrue` + calculador por orden de inserción, y no debe usar `onclick` inline.
 
 #### Scenario: Assets definidos con scopes correctos
 - **WHEN** se revisa el registro de assets del bloque

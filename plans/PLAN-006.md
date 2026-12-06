@@ -4,13 +4,14 @@
 - **Rama base:** `development`
 - **Ramas de trabajo:** `feature/atareao-crontab-helper`
 - **Change OpenSpec:** `openspec/changes/atareao-migration` (delta `specs/plugin-blocks/spec.md` L71-92, Scenario 4 L139-144)
-- **Estado:** SDD — spec redactado, pendiente de aprobación final
+- **Estado:** C1–C5 completados, C6 pendiente (PR)
  
 ## 0. Decisiones APROBADAS
 
 - **D1 — Librerías JS:** Vendorizar `cronstrue` + calculador propio acotado para próximas ejecuciones (5 campos, soporta `*`, `,`, `-`, `/`, nombres de día/mes).
 - **D2 — SSR vs cliente:** SSR (Rust) pinta la expresión; `view.js` calcula y pinta las próximas N ejecuciones en cliente.
 - **D3 — Timezone:** Cálculo por defecto con la TZ del navegador; atributo `timezone` documentado.
+- **D4 — Handles de Assets:** El contrato de assets se amplió de 4 a 6 handles (`cronstrue` + `cron.js` compartidos entre editor y front), necesario para la librería compartida.
  
 ## 1. Objetivo
  
@@ -46,19 +47,22 @@
 | `showNextRuns` | `5` | Número de próximas ejecuciones a mostrar. |
 | `locale` | `es` | Idioma de la descripción. |
  
-**Handles de Assets:**
+**Handles de Assets (6):**
+- `atareao-crontab-helper-cronstrue` (Editor + Front, `for_block: atareao/crontab-helper`)
+- `atareao-crontab-helper-cron` (Editor + Front, `for_block: atareao/crontab-helper`)
 - `atareao-crontab-helper-editor-script` (Scope: Editor)
+- `atareao-crontab-helper-editor-style` (Scope: Editor)
 - `atareao-crontab-helper-style` (Scope: Both)
 - `atareao-crontab-helper-view-script` (Scope: Front, `for_block: atareao/crontab-helper`)
  
 ## 5. Checklist de tareas (TDD)
  
 ### PR ÚNICO: `feature/atareao-crontab-helper`
-- [ ] **C1 (RED)** Tests de contrato de assets: `block.json` parsea atributos, `name`/`attributes` coinciden, `index.js` registra `atareao/crontab-helper`, sin `onclick=`, `style.css`/`editor.css` presentes.
-- [ ] **C2 (RED)** Test de validación de expresión (válida/inválida) y cálculo de próximas ejecuciones (función JS pura testeable). Verificación por contrato (test Rust) + test del calculador mediante `node --test` (si disponible) o revisión manual.
-- [ ] **C3 (GREEN)** `blocks()`/`assets()` del plugin añaden `crontab-helper`.
-- [ ] **C4 (GREEN)** Implementación SSR (si aplica) + `view.js`.
-- [ ] **C5 (GREEN)** Test de ruta estática (MIME) reutilizando el harness existente.
+- [x] **C1 (RED)** Tests de contrato de assets: `block.json` parsea atributos, `name`/`attributes` coinciden, `index.js` registra `atareao/crontab-helper`, sin `onclick=`, `style.css`/`editor.css` presentes.
+- [x] **C2 (RED)** Test de validación de expresión (válida/inválida) y cálculo de próximas ejecuciones (función JS pura testeable). Verificación por contrato (test Rust) + test del calculador mediante `node --test` (si disponible) o revisión manual.
+- [x] **C3 (GREEN)** `blocks()`/`assets()` del plugin añaden `crontab-helper`.
+- [x] **C4 (GREEN)** Implementación SSR (si aplica) + `view.js`.
+- [x] **C5 (GREEN)** Test de ruta estática (MIME) reutilizando el harness existente.
 - [ ] **C6** Verificación final + review + docs + PR.
  
 ## 6. Verificación

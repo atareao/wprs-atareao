@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "atareao/crontab-helper",
+  "title": "Crontab Helper",
+  "category": "tools",
+  "icon": "clock",
+  "description": "Explica una expresión cron y muestra las próximas ejecuciones",
+  "keywords": ["cron", "crontab", "schedule"],
+  "version": "1.0.0",
+  "textdomain": "atareao-functionality",
+  "supports": { "html": false },
+  "attributes": {
+    "expression": { "type": "string", "default": "* * * * *" },
+    "timezone": { "type": "string", "default": "UTC" },
+    "showNextRuns": { "type": "number", "default": 5 },
+    "locale": { "type": "string", "default": "es" }
+  },
+  "editorScript": "file:./index.js",
+  "editorStyle": "file:./editor.css",
+  "style": "file:./style.css",
+  "viewScript": "file:./view.js"
+}

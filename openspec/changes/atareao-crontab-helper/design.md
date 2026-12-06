@@ -20,6 +20,7 @@ La implementación se basa en la infraestructura de `atareao/opengist` (PR #16) 
 **D1 (Librerías JS):** Se vendoriza `cronstrue` para la descripción y se implementa un calculador propio acotado en JS. Razón: Control total sobre la seguridad y el tamaño del bundle, evitando dependencias externas de red. Alternativa (`cron-parser`) descartada por complejidad de vendorización y tamaño.
 **D2 (SSR vs cliente):** SSR (Rust) pinta la expresión estática para SEO; `view.js` calcula y pinta las próximas N en cliente. Razón: Optimización de carga inicial y aprovechamiento de la TZ del navegador.
 **D3 (Timezone):** Por defecto, se usa la TZ del navegador. El atributo `timezone` se documenta, pero el cálculo primario es cliente-side. Razón: Mejor experiencia de usuario local sin forzar una TZ global.
+**D4 (Handles de Assets):** El contrato de assets se amplió de 4 a 6 handles (`cronstrue` + `cron.js` compartidos entre editor y front), necesario para la librería compartida.
 
 ## Risks / Trade-offs
 

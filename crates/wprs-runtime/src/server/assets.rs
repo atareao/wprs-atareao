@@ -1945,4 +1945,63 @@ mod tests {
             );
         }
     }
+
+    /// C5: the crontab-helper block assets shipped in the repository's
+    /// `wp-content/plugins/atareao-functionality/blocks/crontab-helper`
+    /// directory are served by the static layer from the real site root, with
+    /// the MIME type derived from their extension.
+    #[tokio::test]
+    async fn crontab_block_assets_are_public_from_repo_root_with_expected_mime() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let block_dir = "/wp-content/plugins/atareao-functionality/blocks/crontab-helper";
+        let cases = [
+            ("block.json", "application/json"),
+            ("index.js", "application/javascript"),
+            ("editor.css", "text/css; charset=UTF-8"),
+            ("style.css", "text/css; charset=UTF-8"),
+            ("view.js", "application/javascript"),
+            ("cron.js", "application/javascript"),
+            ("vendor/cronstrue-i18n.min.js", "application/javascript"),
+        ];
+        for (file, expected_mime) in cases {
+            let path = format!("{block_dir}/{file}");
+            let response = super::serve(&root, "GET", &path, "", None, None)
+                .unwrap_or_else(|| panic!("expected {path} to be served"));
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap_or_default(),
+                expected_mime,
+                "{path}"
+            );
+        }
+
+        let block_json = super::serve(
+            &root,
+            "GET",
+            &format!("{block_dir}/block.json"),
+            "",
+            None,
+            None,
+        )
+        .expect("block.json is served");
+        let body = axum::body::to_bytes(block_json.into_body(), 64 * 1024)
+            .await
+            .expect("read block.json body");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&body).expect("block.json must parse as JSON");
+        assert_eq!(manifest["name"], "atareao/crontab-helper");
+        assert_eq!(manifest["apiVersion"], 3);
+        let attributes = manifest["attributes"]
+            .as_object()
+            .expect("block.json declares attributes");
+        assert_eq!(attributes.len(), 4, "unexpected attributes: {attributes:?}");
+        for name in ["expression", "timezone", "showNextRuns", "locale"] {
+            assert!(
+                attributes.contains_key(name),
+                "missing attribute {name} in {attributes:?}"
+            );
+        }
+    }
 }
