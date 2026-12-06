@@ -148,10 +148,10 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 ## Phase 4: Integrations (Weeks 10-12)
 
 ### 4.1 Matrix Webhook
-- [ ] **T4.1** `integrations/matrix.rs`: config struct + `send_notification(post)` _(PARCIAL: MatrixConfig + send_endpoint entregados; falta send_notification(post) de publicación)_
-- [ ] **T4.2** Hook `transition_post_status` → send on publish _(PENDIENTE: no existe hook transition_post_status; ver docs/atareao-functionality.md §Follow-ups)_
+- [x] **T4.1** `integrations/matrix.rs`: config struct + `send_notification(post)` _(implementado: MatrixConfig + send_notification; hook prioridad 20)_
+- [x] **T4.2** Hook `transition_post_status` → send on publish _(implementado vía transition_post_status prioridad 20; limitación cron → issue #42)_
 - [x] **T4.3** Admin page: Matrix config (homeserver, room, token, template)
-- [ ] **T4.4** Test: publish post → message in Matrix room (mock HTTP) _(PENDIENTE: los tests Matrix actuales cubren contact-form, no publish→Matrix)_
+- [x] **T4.4** Test: publish post → message in Matrix room (mock HTTP) _(implementado: tests send_notification escenarios draft→publish y update→no-op)_
 
 ### 4.2 PocketID OIDC
 - [ ] **T4.5** `integrations/pocketid.rs`: OIDC config + `build_auth_url()`
