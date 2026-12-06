@@ -1,0 +1,536 @@
+/**
+ * Bloque OpenGist — estilos (front + editor).
+ *
+ * Port de las clases `.atareao-opengist*` del markup SSR
+ * (`src/opengist.rs`): terminal con header de dots, toggle compartido en
+ * header y footer, contenedor de código colapsable con degradado y footer.
+ *
+ * Incluye los tokens de highlight.js propios (no se vendoriza un tema
+ * completo) y responde a `[data-theme="dark"]`, `[data-theme="light"]` y
+ * `auto` (media query `prefers-color-scheme`). Sin dependencias externas ni
+ * importaciones de hojas externas.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Tokens por tema                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Base = terminal Ubuntu oscuro (también el lado claro de `auto`). */
+.atareao-opengist,
+.atareao-opengist-placeholder {
+    --og-bg: #300a24;
+    --og-header-start: #3c0a2a;
+    --og-header-end: #2a0820;
+    --og-footer-start: #2a0820;
+    --og-footer-end: #1a0510;
+    --og-border: #1a0510;
+    --og-text: rgba(255, 255, 255, 0.65);
+    --og-text-strong: #ffffff;
+    --og-text-muted: rgba(255, 255, 255, 0.5);
+    --og-code-text: rgba(255, 255, 255, 0.9);
+    --og-fade-to: #300a24;
+    --og-placeholder-bg: #300a24;
+    --og-placeholder-border: #1a0510;
+
+    /* Tokens hljs sobre fondo oscuro */
+    --og-hl-keyword: #ff7b72;
+    --og-hl-string: #a5d6ff;
+    --og-hl-comment: #8b949e;
+    --og-hl-number: #79c0ff;
+    --og-hl-title: #d2a8ff;
+    --og-hl-built-in: #ffa657;
+    --og-hl-attr: #7ee787;
+    --og-hl-variable: #ffa657;
+    --og-hl-type: #ffa657;
+    --og-hl-meta: #79c0ff;
+    --og-hl-section: #79c0ff;
+    --og-hl-symbol: #ffa657;
+    --og-hl-addition: #7ee787;
+    --og-hl-deletion: #ffa657;
+}
+
+/* Tema oscuro explícito: fondo más profundo, mismos tokens. */
+.atareao-opengist[data-theme="dark"],
+.atareao-opengist-placeholder[data-theme="dark"] {
+    --og-bg: #1a0510;
+    --og-header-start: #2a0820;
+    --og-header-end: #1a0510;
+    --og-footer-start: #1a0510;
+    --og-footer-end: #0a0005;
+    --og-border: #0a0005;
+    --og-fade-to: #1a0510;
+    --og-placeholder-bg: #1a0510;
+    --og-placeholder-border: #0a0005;
+}
+
+/* Tema claro explícito: superficie clara y tokens github-light. */
+.atareao-opengist[data-theme="light"],
+.atareao-opengist-placeholder[data-theme="light"] {
+    --og-bg: #f6f8fa;
+    --og-header-start: #eaeef2;
+    --og-header-end: #dfe3e8;
+    --og-footer-start: #dfe3e8;
+    --og-footer-end: #d0d7de;
+    --og-border: #d0d7de;
+    --og-text: #57606a;
+    --og-text-strong: #24292f;
+    --og-text-muted: #57606a;
+    --og-code-text: #1f2328;
+    --og-fade-to: #f6f8fa;
+    --og-placeholder-bg: #f6f8fa;
+    --og-placeholder-border: #d0d7de;
+
+    --og-hl-keyword: #cf222e;
+    --og-hl-string: #0a3069;
+    --og-hl-comment: #6e7781;
+    --og-hl-number: #0550ae;
+    --og-hl-title: #8250df;
+    --og-hl-built-in: #0550ae;
+    --og-hl-attr: #116329;
+    --og-hl-variable: #953800;
+    --og-hl-type: #953800;
+    --og-hl-meta: #0550ae;
+    --og-hl-section: #0550ae;
+    --og-hl-symbol: #953800;
+    --og-hl-addition: #116329;
+    --og-hl-deletion: #cf222e;
+}
+
+/* `auto` sigue al sistema: oscuro explícito cuando el SO lo pide. */
+@media (prefers-color-scheme: dark) {
+    .atareao-opengist[data-theme="auto"],
+    .atareao-opengist-placeholder[data-theme="auto"] {
+        --og-bg: #1a0510;
+        --og-header-start: #2a0820;
+        --og-header-end: #1a0510;
+        --og-footer-start: #1a0510;
+        --og-footer-end: #0a0005;
+        --og-border: #0a0005;
+        --og-fade-to: #1a0510;
+        --og-placeholder-bg: #1a0510;
+        --og-placeholder-border: #0a0005;
+    }
+}
+
+/* --- Contenedor base --- */
+.atareao-opengist {
+    margin: 1.5rem 0;
+}
+
+.atareao-opengist + .atareao-opengist {
+    margin-top: 1rem;
+}
+
+/* --- Wrapper por fichero --- */
+.atareao-opengist-file {
+    border-radius: 0.5rem;
+    overflow: hidden;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+}
+
+/* === HEADER === */
+.atareao-opengist-header {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    height: 32px;
+    padding: 0 0.75rem;
+    background: linear-gradient(to bottom, var(--og-header-start), var(--og-header-end));
+    border-bottom: 1px solid var(--og-border);
+}
+
+.atareao-opengist-header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-self: start;
+}
+
+.atareao-opengist-dot {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.atareao-opengist-dot-red {
+    background: #ee5f57;
+}
+
+.atareao-opengist-dot-yellow {
+    background: #f5bd4f;
+}
+
+.atareao-opengist-dot-green {
+    background: #61c554;
+}
+
+.atareao-opengist-header .atareao-opengist-toggle {
+    justify-self: center;
+}
+
+.atareao-opengist-header .atareao-opengist-filename {
+    justify-self: end;
+}
+
+/* === TOGGLE (header + footer) === */
+.atareao-opengist-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.2rem 0.5rem;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 0.25rem;
+    color: var(--og-text);
+    font-family: var(--font-mono, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace);
+    font-size: 0.6875rem;
+    cursor: pointer;
+    transition: background 0.2s, color 0.2s;
+    outline: none;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.atareao-opengist-toggle:hover {
+    background: rgba(255, 255, 255, 0.15);
+    color: var(--og-text-strong);
+}
+
+.atareao-opengist-toggle:focus-visible {
+    outline: 2px solid #61c554;
+    outline-offset: 2px;
+}
+
+.atareao-opengist-toggle-icon {
+    display: inline-block;
+    transition: transform 0.3s ease;
+    font-size: 0.5625rem;
+    line-height: 1;
+}
+
+.atareao-opengist-toggle.expanded .atareao-opengist-toggle-icon {
+    transform: rotate(180deg);
+}
+
+.atareao-opengist-toggle-text {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.625rem;
+}
+
+/* === FILENAME (header + footer) === */
+.atareao-opengist-filename {
+    font-family: var(--font-mono, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace);
+    font-size: 0.75rem;
+    color: var(--og-text);
+    text-decoration: none;
+    transition: color 0.2s;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 40%;
+}
+
+.atareao-opengist-filename:hover {
+    color: var(--og-text-strong);
+    text-decoration: underline;
+}
+
+/* === CODE CONTAINER (colapsable alrededor de <pre>) === */
+.atareao-opengist-code-container {
+    position: relative;
+    max-height: 100px;
+    overflow: hidden;
+    transition: max-height 0.3s ease;
+    background: var(--og-bg);
+}
+
+.atareao-opengist-code-container.expanded {
+    max-height: none;
+}
+
+/* Degradado inferior mientras está colapsado */
+.atareao-opengist-code-container::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 40px;
+    background: linear-gradient(to bottom, transparent, var(--og-fade-to));
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+    z-index: 1;
+}
+
+.atareao-opengist-code-container.expanded::after {
+    opacity: 0;
+}
+
+/* === <pre> / <code> === */
+.atareao-opengist-code {
+    margin: 0 !important;
+    padding: 0.75rem 1.5rem 1.5rem !important;
+    border-top: none !important;
+    border-top-left-radius: 0 !important;
+    border-top-right-radius: 0 !important;
+    background: transparent;
+}
+
+.atareao-opengist-code::before,
+.atareao-opengist-code::after {
+    display: none !important;
+    content: none !important;
+}
+
+.atareao-opengist-code code {
+    display: block;
+    color: var(--og-code-text);
+    font-family: var(--font-mono, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace);
+}
+
+/* === FOOTER === */
+.atareao-opengist-footer {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0.3rem 0.75rem;
+    background: linear-gradient(to bottom, var(--og-footer-start), var(--og-footer-end));
+    border-top: 1px solid var(--og-border);
+    min-height: 28px;
+}
+
+.atareao-opengist-footer .atareao-opengist-toggle {
+    justify-self: center;
+}
+
+.atareao-opengist-footer .atareao-opengist-filename {
+    justify-self: end;
+    font-size: 0.6875rem;
+    color: var(--og-text-muted);
+}
+
+/* --- Placeholder (configuración incompleta / host no permitido) --- */
+.atareao-opengist-placeholder {
+    padding: 1.5rem;
+    text-align: center;
+    color: var(--og-text);
+    border: 1px dashed var(--og-placeholder-border);
+    border-radius: 0.5rem;
+    background: var(--og-placeholder-bg);
+}
+
+/* --- Embed fallback (modo script) --- */
+.atareao-opengist opengist-embed {
+    display: block;
+    min-height: 100px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tokens de highlight.js                                              */
+/* ------------------------------------------------------------------ */
+
+.atareao-opengist .hljs {
+    background: transparent;
+    color: inherit;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag {
+    color: var(--og-hl-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+    color: var(--og-hl-string);
+}
+
+.hljs-comment,
+.hljs-quote {
+    color: var(--og-hl-comment);
+    font-style: italic;
+}
+
+.hljs-number,
+.hljs-literal {
+    color: var(--og-hl-number);
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.function_,
+.hljs-section,
+.hljs-name {
+    color: var(--og-hl-title);
+}
+
+.hljs-built_in,
+.hljs-builtin-name {
+    color: var(--og-hl-built-in);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+    color: var(--og-hl-attr);
+}
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params {
+    color: var(--og-hl-variable);
+}
+
+.hljs-type,
+.hljs-class .hljs-title {
+    color: var(--og-hl-type);
+}
+
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-selector-id,
+.hljs-selector-class {
+    color: var(--og-hl-meta);
+}
+
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+    color: var(--og-hl-symbol);
+}
+
+.hljs-emphasis {
+    font-style: italic;
+}
+
+.hljs-strong {
+    font-weight: 700;
+}
+
+.hljs-deletion {
+    color: var(--og-hl-deletion);
+}
+
+/* ------------------------------------------------------------------ */
+/* Vista previa en el editor                                           */
+/* ------------------------------------------------------------------ */
+
+.atareao-opengist-editor-preview {
+    border-radius: 0.5rem;
+    overflow: hidden;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+    border: 1px solid var(--og-border, #1a0510);
+}
+
+.atareao-opengist-editor-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 0.75rem;
+    background: linear-gradient(to bottom, var(--og-header-start, #3c0a2a), var(--og-header-end, #2a0820));
+    color: rgba(255, 255, 255, 0.7);
+    font-family: var(--font-mono, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace);
+    font-size: 0.75rem;
+}
+
+.atareao-opengist-editor-dot {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.atareao-opengist-editor-dot-red {
+    background: #ee5f57;
+}
+
+.atareao-opengist-editor-dot-yellow {
+    background: #f5bd4f;
+}
+
+.atareao-opengist-editor-dot-green {
+    background: #61c554;
+}
+
+.atareao-opengist-editor-title {
+    margin-left: 0.25rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 0.6875rem;
+}
+
+.atareao-opengist-editor-body {
+    padding: 0.75rem 1rem;
+    background: var(--og-bg, #300a24);
+    color: rgba(255, 255, 255, 0.8);
+    font-family: var(--font-mono, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace);
+    font-size: 0.8125rem;
+}
+
+.atareao-opengist-editor-body p {
+    margin: 0 0 0.5rem;
+}
+
+.atareao-opengist-editor-meta {
+    margin: 0;
+    padding-left: 1rem;
+    list-style: disc;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 0.75rem;
+}
+
+.atareao-opengist-editor-meta li {
+    margin: 0.125rem 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Responsive                                                          */
+/* ------------------------------------------------------------------ */
+
+@media (max-width: 768px) {
+    .atareao-opengist {
+        margin: 1rem -1rem;
+    }
+
+    .atareao-opengist-file {
+        border-radius: 0;
+    }
+
+    .atareao-opengist-header {
+        height: 28px;
+        padding: 0 0.5rem;
+    }
+
+    .atareao-opengist-dot {
+        width: 10px;
+        height: 10px;
+    }
+
+    .atareao-opengist-header-left {
+        gap: 6px;
+    }
+
+    .atareao-opengist-toggle {
+        padding: 0.15rem 0.375rem;
+        font-size: 0.625rem;
+    }
+
+    .atareao-opengist-filename {
+        font-size: 0.6875rem;
+    }
+
+    .atareao-opengist-code {
+        padding: 0.625rem 1rem 1rem !important;
+    }
+
+    .atareao-opengist-footer {
+        padding: 0.25rem 0.5rem;
+    }
+}

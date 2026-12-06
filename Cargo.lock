@@ -3340,6 +3340,7 @@ dependencies = [
  "wprs-model",
  "wprs-options",
  "wprs-php",
+ "wprs-plugin-atareao-functionality",
  "wprs-query",
  "wprs-rest",
  "wprs-scripts",

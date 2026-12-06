@@ -59,3 +59,8 @@ wprs-scripts = { path = "../wprs-scripts" }
 wprs-theme = { path = "../wprs-theme" }
 wprs-i18n = { path = "../wprs-i18n" }
 wprs-sdk = { path = "../wprs-sdk" }
+
+[dev-dependencies]
+# The real `atareao-functionality` declarations back the classic-theme
+# end-to-end guard in `src/server/plugin_assets.rs`.
+wprs-plugin-atareao-functionality = { path = "../../wp-content/plugins/atareao-functionality" }

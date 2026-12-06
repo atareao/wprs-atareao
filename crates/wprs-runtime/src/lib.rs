@@ -120,6 +120,8 @@ mod opml;
 mod ops;
 #[path = "../../wprs-theme/src/server/page_walkers.rs"]
 mod page_walkers;
+#[path = "server/plugin_assets.rs"]
+pub mod plugin_assets;
 #[path = "../../wprs-theme/src/server/post_template.rs"]
 mod post_template;
 #[path = "../../wprs-scripts/src/server/script_loader/helpers.rs"]
@@ -1766,6 +1768,10 @@ async fn entry_point(boot: &Arc<Boot>, request: Request) -> impl IntoResponse {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
                     wprs_sdk::hooks::do_action(&mut ctx, wprs_sdk::hooks::PLUGINS_LOADED, &[]);
+                    // Register the asset enqueue callbacks for the plugins just
+                    // loaded (B2b). Request-owned, so unlike `install_plugin_blocks`
+                    // it runs on every request.
+                    plugin_assets::install_plugin_assets(&mut ctx);
                     // Install the block type registry exactly once per process,
                     // before the first render. `load_active` runs on every
                     // request, so guard it here; activating or deactivating a

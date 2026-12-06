@@ -1526,6 +1526,15 @@ fn sync_block_styles<C: ThemeContext>(ctx: &mut C) -> Result<(), ThemeError> {
         }
         let rtl = wprs_feeds::i18n::is_rtl(ctx)?;
         let Some(style) = crate::styles::block_style_for(&handle, &site, rtl) else {
+            // Extension blocks carry their own style handles (block.json's
+            // `style`/`editorStyle` files), which Plugin::assets() queues. A
+            // block that renders outside `feed.post` (archives, loops) leaves
+            // that handle unqueued here, and block_style_for() only resolves
+            // core `wp-block-*` handles: skip it instead of failing the page.
+            // A core handle that does not resolve is still a port gap.
+            if !handle.starts_with("wp-block-") {
+                continue;
+            }
             return unsupported(format!("style handle {handle}"));
         };
         let styles = &mut assets(ctx).styles;
@@ -1908,4 +1917,44 @@ pub fn wp_get_inline_script_tag<C: ThemeContext>(
 ) -> Result<Vec<u8>, ThemeError> {
     wprs_scripts::wp_get_inline_script_tag(ctx, data, Vec::new())
         .map_err(|e| ThemeError::Unsupported(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{assets, sync_block_styles};
+    use crate::{ThemeError, test_support::MockThemeCtx};
+    use wprs_blocks::render::RenderContext;
+
+    fn ctx_with_enqueued(handles: &[&str]) -> MockThemeCtx {
+        let mut ctx = MockThemeCtx::new();
+        ctx.render_state().enqueued_styles = handles.iter().map(|h| (*h).to_owned()).collect();
+        ctx
+    }
+
+    fn queued(ctx: &mut MockThemeCtx, handle: &str) -> bool {
+        assets(ctx).styles.queue.iter().any(|h| h == handle)
+    }
+
+    /// atareao/opengist's block.json declares `style: file:./style.css`, so its
+    /// style_handles carry a plugin handle. When the block renders outside a
+    /// `feed.post` (archives, loops) Plugin::assets() has not queued it, and
+    /// block_style_for() cannot resolve a non-core handle: the page must not
+    /// answer 501 over a missing stylesheet.
+    #[test]
+    fn extension_style_handle_is_skipped_when_the_plugin_did_not_queue_it() {
+        let mut ctx = ctx_with_enqueued(&["atareao-opengist-style"]);
+        sync_block_styles(&mut ctx)
+            .expect("an extension style handle must not fail the whole page");
+        assert!(!queued(&mut ctx, "atareao-opengist-style"));
+    }
+
+    /// A core block style handle that has no stylesheet is a real port gap.
+    #[test]
+    fn unresolvable_core_style_handle_still_fails() {
+        let mut ctx = ctx_with_enqueued(&["wp-block-no-such-block"]);
+        assert!(matches!(
+            sync_block_styles(&mut ctx),
+            Err(ThemeError::Unsupported(_))
+        ));
+    }
 }

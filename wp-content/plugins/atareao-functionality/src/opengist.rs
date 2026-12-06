@@ -635,10 +635,10 @@ fn theme_attr(theme: OpengistTheme) -> &'static str {
     }
 }
 
-/// Botón de toggle con el `onclick` inline idéntico al legacy, para que los
-/// toggles funcionen sin assets JS. Usa comillas simples dentro del atributo
-/// entre comillas dobles y no interpola datos sin escapar.
-const TOGGLE_BUTTON: &str = r#"<button class="atareao-opengist-toggle" type="button" aria-expanded="false" onclick="var file = this.closest('.atareao-opengist-file');var container = file.querySelector('.atareao-opengist-code-container');var isExpanded = container.classList.toggle('expanded');file.querySelectorAll('.atareao-opengist-toggle').forEach(function(btn){btn.classList.toggle('expanded', isExpanded);btn.setAttribute('aria-expanded', isExpanded);btn.querySelector('.atareao-opengist-toggle-text').textContent = isExpanded ? 'Collapse' : 'Expand';});"><span class="atareao-opengist-toggle-icon">&#9660;</span><span class="atareao-opengist-toggle-text">Expand</span></button>"#;
+/// Botón de toggle. Sin manejadores inline: la interacción la aporta
+/// `view.js` por delegación de `click` sobre `.atareao-opengist-toggle`,
+/// localizando el `.atareao-opengist-file` con `closest`. No interpola datos.
+const TOGGLE_BUTTON: &str = r#"<button class="atareao-opengist-toggle" type="button" aria-expanded="false"><span class="atareao-opengist-toggle-icon">&#9660;</span><span class="atareao-opengist-toggle-text">Expand</span></button>"#;
 
 /// Contador para el `id` único del contenedor (`atareao-opengist-<n>`).
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -652,8 +652,8 @@ pub fn render_opengist_html(render: &OpengistRender) -> String {
             theme,
         } => {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            // `onclick` inline + `id` único son paridad con el legacy; quedan
-            // inertes bajo una CSP estricta sin `unsafe-inline` (follow-up).
+            // `id` único es paridad con el legacy. El toggle ya no depende de
+            // JS inline: `view.js` lo cablea por delegación (CSP-friendly).
             let mut html = format!(
                 r#"<div class="atareao-opengist" id="atareao-opengist-{id}" data-theme="{theme}">"#,
                 id = id,
@@ -664,7 +664,7 @@ pub fn render_opengist_html(render: &OpengistRender) -> String {
                 let safe_filename = escape_html(&file.filename);
                 let safe_content = escape_html(&file.content);
                 html.push_str(&format!(
-                    r#"<div class="atareao-opengist-file"><div class="atareao-opengist-header"><div class="atareao-opengist-header-left"><span class="atareao-opengist-dot atareao-opengist-dot-red"></span><span class="atareao-opengist-dot atareao-opengist-dot-yellow"></span><span class="atareao-opengist-dot atareao-opengist-dot-green"></span></div>{button}<a class="atareao-opengist-filename" href="{url}" target="_blank" rel="noopener noreferrer">{filename}</a></div><div class="atareao-opengist-code-container"><pre class="atareao-opengist-code"><code>{content}</code></pre></div><div class="atareao-opengist-footer"><div></div>{button}<a class="atareao-opengist-filename" href="{url}" target="_blank" rel="noopener noreferrer">{filename}</a></div></div>"#,
+                    r#"<div class="atareao-opengist-file"><div class="atareao-opengist-header"><div class="atareao-opengist-header-left"><span class="atareao-opengist-dot atareao-opengist-dot-red"></span><span class="atareao-opengist-dot atareao-opengist-dot-yellow"></span><span class="atareao-opengist-dot atareao-opengist-dot-green"></span></div>{button}<a class="atareao-opengist-filename" href="{url}" target="_blank" rel="noopener noreferrer">{filename}</a></div><div class="atareao-opengist-code-container" data-filename="{filename}"><pre class="atareao-opengist-code"><code>{content}</code></pre></div><div class="atareao-opengist-footer"><div></div>{button}<a class="atareao-opengist-filename" href="{url}" target="_blank" rel="noopener noreferrer">{filename}</a></div></div>"#,
                     button = TOGGLE_BUTTON,
                     url = safe_gist_url,
                     filename = safe_filename,
@@ -1786,8 +1786,10 @@ mod tests {
         assert!(html.contains("atareao-opengist-dot-yellow"));
         assert!(html.contains("atareao-opengist-dot-green"));
         assert!(html.contains("atareao-opengist-toggle"));
-        assert!(html.contains("onclick="));
+        assert!(!html.contains("onclick="));
         assert!(html.contains("atareao-opengist-code-container"));
+        assert!(html.contains("data-filename=\"script.sh\""));
+        assert!(html.contains("data-filename=\"README.md\""));
         assert!(html.contains("<pre class=\"atareao-opengist-code\"><code>"));
         assert!(html.contains("#!/bin/bash"));
         assert!(html.contains("# Hello"));
@@ -1882,6 +1884,64 @@ mod tests {
         };
         let html = render_opengist_html(&render);
         assert!(html.contains("a&amp;b&quot;c&#x27;d&lt;e"));
+    }
+
+    #[test]
+    fn render_opengist_html_gist_container_has_data_filename() {
+        let files = vec![GistFile {
+            filename: "script.sh".to_string(),
+            content: "echo hi".to_string(),
+        }];
+        let render = OpengistRender::Gist {
+            files,
+            gist_url: "https://gist.example.com/user/id".to_string(),
+            theme: OpengistTheme::Auto,
+        };
+        let html = render_opengist_html(&render);
+        assert!(html.contains(
+            "<div class=\"atareao-opengist-code-container\" data-filename=\"script.sh\">"
+        ));
+        // S5: el `<pre>`/`<code>` no se tocan al añadir `data-filename`.
+        assert!(html.contains("<pre class=\"atareao-opengist-code\"><code>"));
+        assert!(!html.contains("<pre class=\"atareao-opengist-code\" data-filename"));
+        assert!(!html.contains("<code data-filename"));
+    }
+
+    #[test]
+    fn render_opengist_html_gist_data_filename_escaped() {
+        let files = vec![GistFile {
+            filename: "<x>&\"".to_string(),
+            content: "x".to_string(),
+        }];
+        let render = OpengistRender::Gist {
+            files,
+            gist_url: "https://gist.example.com/user/id".to_string(),
+            theme: OpengistTheme::Auto,
+        };
+        let html = render_opengist_html(&render);
+        assert!(html.contains("data-filename=\"&lt;x&gt;&amp;&quot;\""));
+        // El atributo no se rompe: el nombre crudo nunca llega al markup.
+        assert!(!html.contains("data-filename=\"<x>"));
+    }
+
+    #[test]
+    fn render_opengist_html_gist_has_no_inline_onclick() {
+        let files = vec![GistFile {
+            filename: "script.sh".to_string(),
+            content: "echo hi".to_string(),
+        }];
+        let render = OpengistRender::Gist {
+            files,
+            gist_url: "https://gist.example.com/user/id".to_string(),
+            theme: OpengistTheme::Auto,
+        };
+        let html = render_opengist_html(&render);
+        assert!(!html.contains("onclick="));
+        // El botón sigue presente y accesible; solo cambia de dónde viene el JS.
+        assert!(html.contains("class=\"atareao-opengist-toggle\""));
+        assert!(html.contains("type=\"button\""));
+        assert!(html.contains("aria-expanded=\"false\""));
+        assert!(html.contains("atareao-opengist-toggle-text"));
     }
 
     // =========================================================================

@@ -55,9 +55,11 @@ pub(crate) mod test_support;
 
 pub use context::AtareaoContext;
 
+use wprs_sdk::BlockDef;
 use wprs_sdk::Plugin;
 use wprs_sdk::PluginMeta;
 use wprs_sdk::model::post_defs::PostTypeDef;
+use wprs_sdk::plugin::{Asset, AssetScope, ScriptAsset, StyleAsset};
 
 /// Compiled-in Atareao Functionality plugin
 /// (`atareao-functionality/atareao-functionality.php`).
@@ -100,6 +102,65 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
 
     fn post_types(&self) -> Vec<PostTypeDef> {
         cpts::defs()
+    }
+
+    fn blocks(&self) -> Vec<BlockDef> {
+        vec![BlockDef {
+            name: "atareao/opengist",
+            json: include_str!("../blocks/opengist/block.json"),
+            dir: "blocks/opengist",
+            // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+            plugin_slug: String::new(),
+            dynamic: true,
+        }]
+    }
+
+    fn assets(&self) -> Vec<Asset> {
+        vec![
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-editor-script",
+                src: "blocks/opengist/index.js",
+                deps: &[
+                    "wp-blocks",
+                    "wp-block-editor",
+                    "wp-components",
+                    "wp-i18n",
+                    "wp-element",
+                    "wp-data",
+                ],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-opengist-style",
+                src: "blocks/opengist/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-highlight",
+                src: "blocks/opengist/vendor/highlight.min.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-view-script",
+                src: "blocks/opengist/view.js",
+                // No `deps`: the classic-theme printer rejects any script with
+                // dependencies (ThemeError::Unsupported -> 501). The plan keeps
+                // `atareao-opengist-highlight` before this handle, both in the
+                // footer, and the printer honours insertion order, so the
+                // dependency is expressed by order instead.
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/opengist"),
+            }),
+        ]
     }
 }
 
@@ -289,5 +350,89 @@ mod tests {
             .map(|source| source.name.as_str())
             .collect();
         assert_eq!(sources, ["atareao/podcast", "atareao/seo"]);
+    }
+
+    #[test]
+    fn opengist_block_definition_matches_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        assert_eq!(blocks.len(), 1, "el plugin declara exactamente un bloque");
+        let def = &blocks[0];
+        assert_eq!(def.name, "atareao/opengist");
+        assert_eq!(def.dir, "blocks/opengist");
+        assert!(def.dynamic, "atareao/opengist se renderiza en el servidor");
+        // El SDK sobrescribe `plugin_slug` con `PluginMeta::slug`; el plugin lo
+        // deja vacío a propósito.
+        assert_eq!(def.plugin_slug, "");
+        assert_eq!(
+            def.json,
+            include_str!("../blocks/opengist/block.json"),
+            "block.json debe embeberse con include_str! sin transformar"
+        );
+    }
+
+    #[test]
+    fn opengist_assets_match_contract() {
+        let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
+
+        let handles: Vec<&str> = assets
+            .iter()
+            .map(|asset| match asset {
+                Asset::Script(script) => script.handle,
+                Asset::Style(style) => style.handle,
+            })
+            .collect();
+        assert_eq!(
+            handles,
+            [
+                "atareao-opengist-editor-script",
+                "atareao-opengist-style",
+                "atareao-opengist-highlight",
+                "atareao-opengist-view-script",
+            ]
+        );
+
+        let expected = vec![
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-editor-script",
+                src: "blocks/opengist/index.js",
+                deps: &[
+                    "wp-blocks",
+                    "wp-block-editor",
+                    "wp-components",
+                    "wp-i18n",
+                    "wp-element",
+                    "wp-data",
+                ],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-opengist-style",
+                src: "blocks/opengist/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-highlight",
+                src: "blocks/opengist/vendor/highlight.min.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/opengist"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-opengist-view-script",
+                src: "blocks/opengist/view.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/opengist"),
+            }),
+        ];
+
+        assert_eq!(assets, expected);
     }
 }
