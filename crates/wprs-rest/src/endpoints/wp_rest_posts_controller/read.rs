@@ -53,6 +53,10 @@ pub(crate) struct PostType {
     pub thumbnail: bool,
     /// post_type_supports( 'comments' ): comment/ping status and replies.
     pub comments: bool,
+    /// post_type_supports( 'excerpt' ): the excerpt field.
+    pub excerpt: bool,
+    /// post_type_supports( 'custom-fields' ): the meta field.
+    pub custom_fields: bool,
     /// is_post_type_viewable(): class_list and the permalink fields.
     pub viewable: bool,
     /// WP_REST_Blocks_Controller: raw-only title/content and
@@ -60,13 +64,13 @@ pub(crate) struct PostType {
     pub synced_pattern: bool,
 }
 impl PostType {
-    /// post_type_supports( 'excerpt' ) and ( 'custom-fields' ): every ported
-    /// type but wp_navigation (title, editor and revisions only).
+    /// post_type_supports( 'excerpt' ).
     pub(crate) fn excerpt(&self) -> bool {
-        self.name != "wp_navigation"
+        self.excerpt
     }
+    /// post_type_supports( 'custom-fields' ).
     pub(crate) fn custom_fields(&self) -> bool {
-        self.name != "wp_navigation"
+        self.custom_fields
     }
 }
 pub(crate) const POST: PostType = PostType {
@@ -83,6 +87,8 @@ pub(crate) const POST: PostType = PostType {
     author: true,
     thumbnail: true,
     comments: true,
+    excerpt: true,
+    custom_fields: true,
     viewable: true,
     synced_pattern: false,
 };
@@ -96,6 +102,8 @@ pub(crate) const PAGE: PostType = PostType {
     author: true,
     thumbnail: true,
     comments: true,
+    excerpt: true,
+    custom_fields: true,
     viewable: true,
     synced_pattern: false,
 };
@@ -110,6 +118,8 @@ pub(crate) const WP_BLOCK: PostType = PostType {
     author: false,
     thumbnail: false,
     comments: false,
+    excerpt: true,
+    custom_fields: true,
     viewable: false,
     synced_pattern: true,
 };
@@ -130,6 +140,8 @@ pub(crate) const fn site_type(
         author,
         thumbnail: false,
         comments: false,
+        excerpt: true,
+        custom_fields: true,
         viewable: false,
         synced_pattern: false,
     }
@@ -150,7 +162,21 @@ pub(crate) const WP_TEMPLATE_PART: PostType = site_type(
     true,
 );
 /// register_post_type( 'wp_navigation' ): title, editor and revisions.
-pub(crate) const WP_NAVIGATION: PostType = site_type("wp_navigation", "navigation", &[], false);
+pub(crate) const WP_NAVIGATION: PostType = PostType {
+    name: "wp_navigation",
+    rest_base: "navigation",
+    hierarchical: false,
+    formats: false,
+    taxonomies: &[],
+    media: false,
+    author: false,
+    thumbnail: false,
+    comments: false,
+    excerpt: false,
+    custom_fields: false,
+    viewable: false,
+    synced_pattern: false,
+};
 /// register_post_type( 'nav_menu_item' ): title and editor, the nav_menu
 /// taxonomy.
 pub(crate) const NAV_MENU_ITEM: PostType = site_type(
@@ -173,9 +199,105 @@ pub(crate) const ATTACHMENT: PostType = PostType {
     author: true,
     thumbnail: true,
     comments: true,
+    excerpt: true,
+    custom_fields: true,
     viewable: true,
     synced_pattern: false,
 };
+
+/// The post types REST resolves by `rest_base`: the builtin constants above
+/// (shared here, not duplicated) followed by the overlay's REST-visible types
+/// in registration order (PLAN-009 D3).
+fn post_types_by_rest_base() -> &'static [&'static PostType] {
+    static TABLE: std::sync::OnceLock<Vec<&'static PostType>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut types: Vec<&'static PostType> = vec![
+            &POST,
+            &PAGE,
+            &ATTACHMENT,
+            &WP_BLOCK,
+            &WP_NAVIGATION,
+            &NAV_MENU_ITEM,
+            &WP_GLOBAL_STYLES,
+            &WP_TEMPLATE,
+            &WP_TEMPLATE_PART,
+            &WP_FONT_FAMILY,
+            &WP_FONT_FACE,
+        ];
+        for args in crate::type_objects::installed_post_type_args() {
+            // First match wins, exactly like the composed route table: a
+            // `rest_base` a builtin already routes keeps the builtin type.
+            if types.iter().any(|ty| ty.rest_base == args.rest_base) {
+                continue;
+            }
+            types.push(dynamic_post_type(args));
+        }
+        types
+    })
+}
+
+/// The REST post type a `rest_base` resolves to, builtin or plugin-registered.
+pub(crate) fn post_type_for_rest_base(rest_base: &str) -> Option<&'static PostType> {
+    post_types_by_rest_base()
+        .iter()
+        .copied()
+        .find(|ty| ty.rest_base == rest_base)
+}
+
+/// Builds and leaks the [`PostType`] of a plugin-registered type (PLAN-009 D3,
+/// the overlay's process-lifetime leak instead of `Cow`).
+///
+/// Every field mirrors what `register_post_type` derives for a core type:
+/// - `name`/`rest_base`/`hierarchical` are the registration arguments;
+/// - `formats`/`author`/`thumbnail`/`comments`/`excerpt`/`custom_fields` are
+///   `post_type_supports()` for `post-formats`/`author`/`thumbnail`/`comments`/
+///   `excerpt`/`custom-fields` (the default `supports` is title + editor);
+/// - `taxonomies` is `get_object_taxonomies( $name, 'objects' )` in taxonomy
+///   registration order, each paired with its items route, `''` when the
+///   composed table does not route it (`rest_get_route_for_taxonomy_items`);
+/// - `viewable` is `is_post_type_viewable()` for a non-builtin type, i.e.
+///   `publicly_queryable`, which defaults to `public`;
+/// - `media` and `synced_pattern` describe the builtin attachment and wp_block
+///   controllers only, so they stay false.
+fn dynamic_post_type(args: &crate::type_objects::PostTypeArgs) -> &'static PostType {
+    let taxonomies: Vec<(&'static str, &'static str)> = crate::type_objects::all_taxonomy_args()
+        .filter(|taxonomy| taxonomy.types.contains(&args.name))
+        .map(|taxonomy| {
+            let route = format!("/wp/v2/{}", taxonomy.rest_base);
+            (taxonomy.name, crate::route_pattern(&route).unwrap_or(""))
+        })
+        .collect();
+    Box::leak(Box::new(PostType {
+        name: args.name,
+        rest_base: args.rest_base,
+        hierarchical: args.hierarchical,
+        formats: supports(args, "post-formats"),
+        taxonomies: Box::leak(taxonomies.into_boxed_slice()),
+        media: false,
+        author: supports(args, "author"),
+        thumbnail: supports(args, "thumbnail"),
+        comments: supports(args, "comments"),
+        excerpt: supports(args, "excerpt"),
+        custom_fields: supports(args, "custom-fields"),
+        viewable: args.publicly_queryable.unwrap_or(args.public),
+        synced_pattern: false,
+    }))
+}
+
+/// post_type_supports( $feature ) on the registration arguments.
+fn supports(args: &crate::type_objects::PostTypeArgs, feature: &str) -> bool {
+    use crate::type_objects::Feature;
+    match args.supports {
+        Some(features) => features.iter().any(|entry| {
+            let name = match entry {
+                Feature::On(name) | Feature::Notes(name) => name,
+            };
+            *name == feature
+        }),
+        // register_post_type's default: array( 'title', 'editor' ).
+        None => matches!(feature, "title" | "editor"),
+    }
+}
 
 /// A term attached to a post, in wp_get_object_terms name order.
 struct Term {
@@ -1966,10 +2088,81 @@ fn date_query(q: &crate::params::Query) -> Value {
     list(clauses)
 }
 
+/// The item route suffix of a post type in the composed route table.
+pub(crate) const ITEM_SUFFIX: &str = "/(?P<id>[\\d]+)";
+
+/// The REST post type a matched pattern dispatches to: `/wp/v2/<rest_base>` or
+/// `/wp/v2/<rest_base>/(?P<id>[\\d]+)`. `Call.route` is the key, so a dynamic
+/// route never depends on the constant the builtin handlers pass (PLAN-009 D4).
+pub(crate) fn post_type_for_route(route: &str) -> Option<&'static PostType> {
+    let rest = route.strip_prefix("/wp/v2/")?;
+    let rest_base = rest.strip_suffix(ITEM_SUFFIX).unwrap_or(rest);
+    post_type_for_rest_base(rest_base)
+}
+
+/// No route matched: a dynamic handler whose type is no longer registered.
+pub(crate) fn no_route() -> RestErrorResponse {
+    RestErrorResponse {
+        code: "rest_no_route",
+        message: "No route was found matching the URL and request method.",
+        status: 404,
+    }
+}
+
+fn dynamic_get_items<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> Outcome {
+    let Some(ty) = post_type_for_route(c.route) else {
+        return Ok(Err(no_route()));
+    };
+    get_items(ctx, ty, c.query)
+}
+
+fn dynamic_get_item<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> Outcome {
+    let Some(ty) = post_type_for_route(c.route) else {
+        return Ok(Err(no_route()));
+    };
+    get_item(ctx, ty, c.matched, c.query)
+}
+
+fn dynamic_items_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(ty) = post_type_for_route(c.route) else {
+        return Ok(Err(no_route()));
+    };
+    get_items_permission(ctx, ty, c.query)
+}
+
+fn dynamic_item_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(ty) = post_type_for_route(c.route) else {
+        return Ok(Err(no_route()));
+    };
+    get_item_permission(ctx, ty, c.matched, c.query)
+}
+
+fn dynamic_status_validator<C: RestContext>(
+    ctx: &mut C,
+    v: &crate::handlers::Validate<'_>,
+) -> Result<Option<RestResponse>, RestError> {
+    let Some(ty) = post_type_for_route(v.route) else {
+        return Ok(None);
+    };
+    status_validator(ctx, ty, v)
+}
+
 /// This module's REST handlers (see `crate::handlers`).
 pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handler<C>> {
     use crate::handlers::{Handler, READABLE};
-    vec![
+    let mut handlers = vec![
         Handler::new("/wp/v2/posts", READABLE, |ctx, c| {
             get_items(ctx, &POST, c.query)
         }),
@@ -2000,7 +2193,18 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
         Handler::new(r"/wp/v2/navigation/(?P<id>[\d]+)", READABLE, |ctx, c| {
             get_item(ctx, &WP_NAVIGATION, c.matched, c.query)
         }),
-    ]
+    ];
+    // The overlay's post types reuse the same reads, resolving their type from
+    // the matched pattern; the builtin entries above are untouched (D4).
+    for route in crate::dynamic_post_type_routes() {
+        let callback: crate::handlers::Callback<C> = if route.pattern.ends_with(ITEM_SUFFIX) {
+            dynamic_get_item::<C>
+        } else {
+            dynamic_get_items::<C>
+        };
+        handlers.push(Handler::new(route.pattern, READABLE, callback));
+    }
+    handlers
 }
 
 /// The GET collection check: the `status` collection parameter's
@@ -2038,7 +2242,7 @@ pub(crate) fn status_validator<C: RestContext>(
 /// The argument check of each endpoint.
 pub(crate) fn validators<C: RestContext>() -> Vec<crate::handlers::Validator<C>> {
     use crate::handlers::{READABLE, Validator};
-    vec![
+    let mut validators = vec![
         Validator::new("/wp/v2/posts", READABLE, |ctx, v| {
             status_validator(ctx, &POST, v)
         }),
@@ -2051,13 +2255,23 @@ pub(crate) fn validators<C: RestContext>() -> Vec<crate::handlers::Validator<C>>
         Validator::new("/wp/v2/navigation", READABLE, |ctx, v| {
             status_validator(ctx, &WP_NAVIGATION, v)
         }),
-    ]
+    ];
+    for route in crate::dynamic_post_type_routes() {
+        if !route.pattern.ends_with(ITEM_SUFFIX) {
+            validators.push(Validator::new(
+                route.pattern,
+                READABLE,
+                dynamic_status_validator,
+            ));
+        }
+    }
+    validators
 }
 
 /// The permission_callback of each endpoint.
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{Permission, READABLE};
-    vec![
+    let mut permissions = vec![
         Permission::new("/wp/v2/posts", READABLE, |ctx, c| {
             get_items_permission(ctx, &POST, c.query)
         }),
@@ -2088,5 +2302,233 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
         Permission::new(r"/wp/v2/navigation/(?P<id>[\d]+)", READABLE, |ctx, c| {
             get_item_permission(ctx, &WP_NAVIGATION, c.matched, c.query)
         }),
-    ]
+    ];
+    for route in crate::dynamic_post_type_routes() {
+        let callback: crate::handlers::PermissionCallback<C> =
+            if route.pattern.ends_with(ITEM_SUFFIX) {
+                dynamic_item_permission::<C>
+            } else {
+                dynamic_items_permission::<C>
+            };
+        permissions.push(Permission::new(route.pattern, READABLE, callback));
+    }
+    permissions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::type_objects::{Feature, PostTypeArgs};
+
+    #[derive(Debug, PartialEq)]
+    struct Facts {
+        name: &'static str,
+        rest_base: &'static str,
+        hierarchical: bool,
+        formats: bool,
+        taxonomies: &'static [(&'static str, &'static str)],
+        media: bool,
+        author: bool,
+        thumbnail: bool,
+        comments: bool,
+        excerpt: bool,
+        custom_fields: bool,
+        viewable: bool,
+        synced_pattern: bool,
+    }
+
+    fn facts(ty: &PostType) -> Facts {
+        Facts {
+            name: ty.name,
+            rest_base: ty.rest_base,
+            hierarchical: ty.hierarchical,
+            formats: ty.formats,
+            taxonomies: ty.taxonomies,
+            media: ty.media,
+            author: ty.author,
+            thumbnail: ty.thumbnail,
+            comments: ty.comments,
+            excerpt: ty.excerpt,
+            custom_fields: ty.custom_fields,
+            viewable: ty.viewable,
+            synced_pattern: ty.synced_pattern,
+        }
+    }
+
+    fn args(
+        supports: Option<&'static [Feature]>,
+        publicly_queryable: Option<bool>,
+    ) -> PostTypeArgs {
+        PostTypeArgs {
+            name: "podcast",
+            label: None,
+            labels: &[],
+            public: true,
+            publicly_queryable,
+            show_ui: Some(true),
+            show_in_nav_menus: Some(true),
+            hierarchical: true,
+            capability_type: ("podcast", "podcasts"),
+            capabilities: &[],
+            map_meta_cap: false,
+            supports,
+            remove_autosave: false,
+            rest_base: "podcast",
+        }
+    }
+
+    #[test]
+    fn builtin_post_types_keep_their_registration_facts() {
+        assert_eq!(
+            facts(&POST),
+            Facts {
+                name: "post",
+                rest_base: "posts",
+                hierarchical: false,
+                formats: true,
+                taxonomies: &[
+                    ("category", "/wp/v2/categories"),
+                    ("post_tag", "/wp/v2/tags"),
+                    ("post_format", ""),
+                ],
+                media: false,
+                author: true,
+                thumbnail: true,
+                comments: true,
+                excerpt: true,
+                custom_fields: true,
+                viewable: true,
+                synced_pattern: false,
+            }
+        );
+        assert_eq!(
+            facts(&PAGE),
+            Facts {
+                name: "page",
+                rest_base: "pages",
+                hierarchical: true,
+                formats: false,
+                taxonomies: &[],
+                media: false,
+                author: true,
+                thumbnail: true,
+                comments: true,
+                excerpt: true,
+                custom_fields: true,
+                viewable: true,
+                synced_pattern: false,
+            }
+        );
+        assert_eq!(
+            facts(&WP_BLOCK),
+            Facts {
+                name: "wp_block",
+                rest_base: "blocks",
+                hierarchical: false,
+                formats: false,
+                taxonomies: &[("wp_pattern_category", "/wp/v2/wp_pattern_category")],
+                media: false,
+                author: false,
+                thumbnail: false,
+                comments: false,
+                excerpt: true,
+                custom_fields: true,
+                viewable: false,
+                synced_pattern: true,
+            }
+        );
+        assert_eq!(
+            facts(&ATTACHMENT),
+            Facts {
+                name: "attachment",
+                rest_base: "media",
+                hierarchical: false,
+                formats: false,
+                taxonomies: &[],
+                media: true,
+                author: true,
+                thumbnail: true,
+                comments: true,
+                excerpt: true,
+                custom_fields: true,
+                viewable: true,
+                synced_pattern: false,
+            }
+        );
+        assert_eq!(
+            facts(&WP_NAVIGATION),
+            Facts {
+                name: "wp_navigation",
+                rest_base: "navigation",
+                hierarchical: false,
+                formats: false,
+                taxonomies: &[],
+                media: false,
+                author: false,
+                thumbnail: false,
+                comments: false,
+                excerpt: false,
+                custom_fields: false,
+                viewable: false,
+                synced_pattern: false,
+            }
+        );
+    }
+
+    #[test]
+    fn dynamic_post_type_derives_the_supports() {
+        let ty = dynamic_post_type(&args(
+            Some(&[
+                Feature::On("title"),
+                Feature::Notes("editor"),
+                Feature::On("post-formats"),
+                Feature::On("author"),
+                Feature::On("thumbnail"),
+                Feature::On("comments"),
+                Feature::On("excerpt"),
+                Feature::On("custom-fields"),
+            ]),
+            Some(true),
+        ));
+        assert_eq!(ty.name, "podcast");
+        assert_eq!(ty.rest_base, "podcast");
+        assert!(ty.hierarchical);
+        assert!(ty.formats);
+        assert!(ty.author);
+        assert!(ty.thumbnail);
+        assert!(ty.comments);
+        assert!(ty.excerpt());
+        assert!(ty.custom_fields());
+        assert!(ty.viewable);
+        assert!(!ty.media);
+        assert!(!ty.synced_pattern);
+    }
+
+    #[test]
+    fn dynamic_post_type_defaults_to_title_and_editor() {
+        // A `None` supports registers title + editor only; `publicly_queryable`
+        // falls back to `public` for is_post_type_viewable().
+        let ty = dynamic_post_type(&args(None, Some(false)));
+        assert!(!ty.formats);
+        assert!(!ty.author);
+        assert!(!ty.thumbnail);
+        assert!(!ty.comments);
+        assert!(!ty.excerpt());
+        assert!(!ty.custom_fields());
+        assert!(!ty.viewable);
+        let inherited = dynamic_post_type(&args(Some(&[Feature::On("title")]), None));
+        assert!(inherited.viewable);
+    }
+
+    #[test]
+    fn post_type_resolves_by_rest_base() {
+        // `&POST` is an inlined const, so identity is compared by value.
+        let post = post_type_for_rest_base("posts").expect("the builtin post type");
+        assert_eq!(facts(post), facts(&POST));
+        assert_eq!(
+            post_type_for_rest_base("template-parts").map(|ty| ty.name),
+            Some("wp_template_part")
+        );
+        assert!(post_type_for_rest_base("desconocido").is_none());
+    }
 }

@@ -1421,6 +1421,25 @@ pub(crate) fn installed_rest_taxonomies()
     }
 }
 
+/// The registration args of the installed REST-visible post types, in plugin
+/// order (the builtin ones live in `POST_TYPES`).
+pub(crate) fn installed_post_type_args() -> std::slice::Iter<'static, PostTypeArgs> {
+    match overlay() {
+        Some(extra) => extra.post_types.iter(),
+        None => [].iter(),
+    }
+}
+
+/// Every taxonomy registration, builtin first and then the installed ones, so
+/// a post type can enumerate its object taxonomies in registration order.
+pub(crate) fn all_taxonomy_args() -> impl Iterator<Item = &'static TaxonomyArgs> {
+    let installed: &'static [TaxonomyArgs] = match overlay() {
+        Some(extra) => extra.taxonomies.as_slice(),
+        None => &[],
+    };
+    TAXONOMIES.iter().chain(installed.iter())
+}
+
 /// WP_Taxonomy::set_props: `cap`, merged over the default capabilities.
 pub(crate) fn taxonomy_caps(tax: &TaxonomyArgs) -> Vec<(&'static str, &'static str)> {
     let mut caps = vec![

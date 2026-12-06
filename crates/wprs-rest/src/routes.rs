@@ -317,3 +317,224 @@ pub const ROUTES: &[(&str, &[&str])] = &[
     (crate::icons::COLLECTION, &["GET"]),
     (r#"/wp/v2/view-config"#, &["GET"]),
 ];
+
+/// Where an entry of the composed runtime route table comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteOrigin {
+    /// A pinned WordPress 7.1.4 route from [`ROUTES`].
+    Builtin,
+    /// A `/wp/v2/<rest_base>` route of a post type registered at runtime.
+    PostType(&'static str),
+    /// A `/wp/v2/<rest_base>` route of a taxonomy registered at runtime.
+    Taxonomy(&'static str),
+}
+
+/// One route of the runtime table: the builtins in [`ROUTES`] order followed by
+/// the overlay's REST types and taxonomies (design D1/D2). The descriptor is
+/// the route identity; the position in the composed table is not.
+#[derive(Debug)]
+pub(crate) struct RouteEntry {
+    pub pattern: &'static str,
+    pub methods: &'static [&'static str],
+    pub origin: RouteOrigin,
+    /// Position in [`ROUTES`] for a builtin, `None` for a dynamic route.
+    pub builtin_index: Option<usize>,
+}
+
+/// Methods WordPress registers on the collection and item routes of a type.
+const COLLECTION_METHODS: &[&str] = &["GET", "POST"];
+const ITEM_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+/// The builtin entries, in `ROUTES` registration order.
+pub(crate) fn builtin_entries() -> Vec<RouteEntry> {
+    ROUTES
+        .iter()
+        .enumerate()
+        .map(|(index, &(pattern, methods))| RouteEntry {
+            pattern,
+            methods,
+            origin: RouteOrigin::Builtin,
+            builtin_index: Some(index),
+        })
+        .collect()
+}
+
+/// Whether `rest_base` can form a `/wp/v2/<rest_base>` route: non-empty and
+/// only ASCII letters, digits, `_` or `-` (no `/`, spaces or control chars).
+pub(crate) fn is_valid_rest_base(rest_base: &str) -> bool {
+    !rest_base.is_empty()
+        && rest_base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The dynamic entries for the overlay's `(name, rest_base)` pairs, appended
+/// after the builtins.
+///
+/// Precedence is first match wins (design D1): an invalid `rest_base` and a
+/// pattern already routed by a builtin or by an earlier dynamic type are
+/// dropped with a warning, never a panic and never an aborted boot.
+pub(crate) fn dynamic_entries(
+    builtins: &[RouteEntry],
+    rest_types: impl Iterator<Item = (&'static str, &'static str)>,
+    taxonomies: impl Iterator<Item = (&'static str, &'static str)>,
+) -> Vec<RouteEntry> {
+    let mut taken: std::collections::HashSet<&'static str> =
+        builtins.iter().map(|entry| entry.pattern).collect();
+    let mut entries = Vec::new();
+    push_dynamic(&mut entries, &mut taken, RouteOrigin::PostType, rest_types);
+    push_dynamic(&mut entries, &mut taken, RouteOrigin::Taxonomy, taxonomies);
+    entries
+}
+
+fn push_dynamic(
+    entries: &mut Vec<RouteEntry>,
+    taken: &mut std::collections::HashSet<&'static str>,
+    origin: impl Fn(&'static str) -> RouteOrigin,
+    pairs: impl Iterator<Item = (&'static str, &'static str)>,
+) {
+    for (name, rest_base) in pairs {
+        if !is_valid_rest_base(rest_base) {
+            tracing::warn!(
+                type_name = name,
+                rest_base,
+                "skipping the REST routes of a content type whose rest_base cannot form a route"
+            );
+            continue;
+        }
+        // The patterns are interned once per process (the overlay itself is
+        // installed once and its strings are already leaked).
+        for (pattern, methods) in [
+            (
+                leak_route(format!("/wp/v2/{rest_base}")),
+                COLLECTION_METHODS,
+            ),
+            (
+                leak_route(format!("/wp/v2/{rest_base}/(?P<id>[\\d]+)")),
+                ITEM_METHODS,
+            ),
+        ] {
+            if !taken.insert(pattern) {
+                tracing::warn!(
+                    type_name = name,
+                    route = pattern,
+                    "skipping a dynamic REST route that collides with an earlier route"
+                );
+                continue;
+            }
+            entries.push(RouteEntry {
+                pattern,
+                methods,
+                origin: origin(name),
+                builtin_index: None,
+            });
+        }
+    }
+}
+
+fn leak_route(pattern: String) -> &'static str {
+    Box::leak(pattern.into_boxed_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_entries_preserve_registration_order() {
+        let entries = builtin_entries();
+        assert_eq!(entries.len(), ROUTES.len());
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.pattern, ROUTES[index].0);
+            assert_eq!(entry.methods, ROUTES[index].1);
+            assert_eq!(entry.origin, RouteOrigin::Builtin);
+            assert_eq!(entry.builtin_index, Some(index));
+        }
+    }
+
+    #[test]
+    fn dynamic_routes_follow_the_builtins() {
+        let builtins = builtin_entries();
+        let entries = dynamic_entries(
+            &builtins,
+            std::iter::once(("podcast", "podcast")),
+            std::iter::once(("tema", "temas")),
+        );
+        assert_eq!(entries.len(), 4);
+        assert!(
+            entries[..2]
+                .iter()
+                .all(|entry| entry.origin == RouteOrigin::PostType("podcast"))
+        );
+        assert_eq!(entries[0].pattern, "/wp/v2/podcast");
+        assert_eq!(entries[0].methods, &["GET", "POST"]);
+        assert_eq!(entries[1].pattern, r#"/wp/v2/podcast/(?P<id>[\d]+)"#);
+        assert_eq!(
+            entries[1].methods,
+            &["GET", "POST", "PUT", "PATCH", "DELETE"]
+        );
+        assert_eq!(entries[2].origin, RouteOrigin::Taxonomy("tema"));
+        assert_eq!(entries[2].pattern, "/wp/v2/temas");
+        assert_eq!(entries[3].pattern, r#"/wp/v2/temas/(?P<id>[\d]+)"#);
+        assert!(entries.iter().all(|entry| entry.builtin_index.is_none()));
+    }
+
+    #[test]
+    fn colliding_and_invalid_rest_bases_are_dropped() {
+        let builtins = builtin_entries();
+        let entries = dynamic_entries(
+            &builtins,
+            [
+                ("journal", "posts"),
+                ("invalido", "mi\u{7}base"),
+                ("otro", "con espacio"),
+                ("vacio", ""),
+                ("podcast", "podcast"),
+                ("duplicado", "podcast"),
+            ]
+            .into_iter(),
+            [("oculta", "temas")].into_iter(),
+        );
+        let patterns: Vec<_> = entries.iter().map(|entry| entry.pattern).collect();
+        assert_eq!(
+            patterns,
+            vec![
+                "/wp/v2/podcast",
+                r#"/wp/v2/podcast/(?P<id>[\d]+)"#,
+                "/wp/v2/temas",
+                r#"/wp/v2/temas/(?P<id>[\d]+)"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn valid_rest_base_rejects_separators_and_control_chars() {
+        assert!(is_valid_rest_base("podcast"));
+        assert!(is_valid_rest_base("mi-base_2"));
+        assert!(!is_valid_rest_base(""));
+        assert!(!is_valid_rest_base("mi/base"));
+        assert!(!is_valid_rest_base("mi base"));
+        assert!(!is_valid_rest_base("mi\u{7}base"));
+        assert!(!is_valid_rest_base("caf\u{e9}"));
+    }
+
+    #[test]
+    fn dynamic_origin_keeps_the_registered_name() {
+        let builtins = builtin_entries();
+        let entries = dynamic_entries(
+            &builtins,
+            std::iter::once(("podcast", "podcast")),
+            std::iter::once(("tema", "temas")),
+        );
+        assert!(
+            entries[..2]
+                .iter()
+                .all(|entry| entry.origin == RouteOrigin::PostType("podcast"))
+        );
+        assert!(
+            entries[2..]
+                .iter()
+                .all(|entry| entry.origin == RouteOrigin::Taxonomy("tema"))
+        );
+    }
+}

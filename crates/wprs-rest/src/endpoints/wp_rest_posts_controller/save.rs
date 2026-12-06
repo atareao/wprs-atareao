@@ -2535,11 +2535,53 @@ pub fn wp_save_post_array<C: RestContext>(
     )
 }
 
+/// The overlay's write handlers: they resolve their type from the matched
+/// pattern and reuse the same `create`/`update` the builtin routes use.
+fn dynamic_create<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> crate::Outcome {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    create(ctx, ty, c.args)
+}
+
+fn dynamic_update<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> crate::Outcome {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    update(ctx, ty, c.matched, c.args)
+}
+
+fn dynamic_create_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    create_permission(ctx, ty, c.args)
+}
+
+fn dynamic_update_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    update_permission(ctx, ty, c.matched, c.args)
+}
+
 /// This module's REST handlers (see `crate::handlers`).
 pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handler<C>> {
     use crate::handlers::{CREATABLE, EDITABLE, Handler};
     use crate::posts;
-    vec![
+    let mut handlers = vec![
         Handler::new("/wp/v2/posts", CREATABLE, |ctx, c| {
             create(ctx, &posts::POST, c.args)
         }),
@@ -2564,14 +2606,31 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
         Handler::new(r"/wp/v2/navigation/(?P<id>[\d]+)", EDITABLE, |ctx, c| {
             update(ctx, &posts::WP_NAVIGATION, c.matched, c.args)
         }),
-    ]
+    ];
+    // The overlay's post types accept the same writes as their builtin
+    // counterparts; the builtin registrations above are untouched (D4).
+    for route in crate::dynamic_post_type_routes() {
+        let callback: crate::handlers::Callback<C> =
+            if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+                dynamic_update::<C>
+            } else {
+                dynamic_create::<C>
+            };
+        let methods = if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            EDITABLE
+        } else {
+            CREATABLE
+        };
+        handlers.push(Handler::new(route.pattern, methods, callback));
+    }
+    handlers
 }
 
 /// The permission_callback of each endpoint.
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{CREATABLE, EDITABLE, Permission};
     use crate::posts;
-    vec![
+    let mut permissions = vec![
         Permission::new("/wp/v2/posts", CREATABLE, |ctx, c| {
             create_permission(ctx, &posts::POST, c.args)
         }),
@@ -2596,5 +2655,16 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
         Permission::new(r"/wp/v2/navigation/(?P<id>[\d]+)", EDITABLE, |ctx, c| {
             update_permission(ctx, &posts::WP_NAVIGATION, c.matched, c.args)
         }),
-    ]
+    ];
+    for route in crate::dynamic_post_type_routes() {
+        let item = route.pattern.ends_with(crate::posts::ITEM_SUFFIX);
+        let callback: crate::handlers::PermissionCallback<C> = if item {
+            dynamic_update_permission::<C>
+        } else {
+            dynamic_create_permission::<C>
+        };
+        let methods = if item { EDITABLE } else { CREATABLE };
+        permissions.push(Permission::new(route.pattern, methods, callback));
+    }
+    permissions
 }
