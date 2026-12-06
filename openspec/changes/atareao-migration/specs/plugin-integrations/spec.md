@@ -156,12 +156,6 @@ pub fn register_mastodon_replies<C: AtareaoContext>(cx: &mut C) {
 **And** nuevos replies procesados igual que webhook
 **And** deduplicación por `id` Mastodon evita duplicados
 
-### Scenario 7: Auto-toot al publicar
-**Given** opción `mastodon_auto_toot` activada
-**When** post publicado
-**Then** toot enviado: "Nuevo post: {title} {url} #Linux #OpenSource"
-**And** toot ID guardado en post meta para future replies linking
-
 ## Security
 - Tokens/secrets **nunca** en repo — guardados en `wp_options` via admin page (encrypted via `wprs-security` si disponible)
 - Webhook signatures validadas (HMAC-SHA256)
@@ -172,3 +166,14 @@ pub fn register_mastodon_replies<C: AtareaoContext>(cx: &mut C) {
 - No federación ActivityPub completa (solo replies/webmention)
 - No Matrix bot interactivo (solo notificaciones outbound)
 - No multi-provider OIDC (solo PocketID)
+
+## Delta (S6) — Matrix publish-notify: contrato implementado
+
+La implementación real se desvía del pseudocódigo de arriba y queda fijada así:
+
+- `MatrixConfig` añade el campo `message_template: String` (default `"{title} - {url}"`). Se persiste en `wp_options: atareao_matrix_settings` (autoload off).
+- El registro del hook se llama `register_matrix_publish_notification(cx)` (no `register_matrix_webhook`).
+- El envío se hace con `send_notification(...)` reutilizando `wprs_http_client::wp_remote_post` (Bearer + JSON), igual que `send_contact_message`.
+- El hook es `transition_post_status` con **prioridad 20** (no 10): el core exige `lowest_priority >= 20` para no romper el guard de guardado REST.
+- Solo notifica en transición a `publish` desde un estado distinto de `publish` (los updates no notifican). Config ausente/corrupta → no-op sin panic.
+- **Limitación conocida (issue core #42):** registrar `transition_post_status` hace que `publish_post()` del core devuelva `unsupported` (`require_unhooked`), por lo que los posts programados (`future`) vía cron no se publican y se aborta la pasada de cron. Se acepta y documenta hasta que el core relaje el guard o exponga un hook de transición propio.

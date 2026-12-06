@@ -36,7 +36,7 @@ Registrados en `src/lib.rs` con `include_str!("../blocks/<b>/block.json")`.
 `src/meta.rs` (meta boxes) y `src/rest_fields.rs` (bindings REST). Claves de meta: `mp3-url`, `number`, `season`, `duration`, `anchor-guid`, `numero-capitulo`, `tutorial-id`, `_download_url`, `_repository_url`, `_version`, `post_views_count`.
 
 ## Integraciones
-- **Matrix** (`src/integrations/matrix.rs`): `MatrixConfig`, `load_config`/`save_config`, `send_endpoint`, `send_contact_message`. Entrega al homeserver los mensajes del formulario de contacto. Opción `wp_options: atareao_matrix_settings`.
+- **Matrix** (`src/integrations/matrix.rs`): `MatrixConfig`, `load_config`/`save_config`, `send_endpoint`, `send_contact_message`. Entrega al homeserver los mensajes del formulario de contacto. Opción `wp_options: atareao_matrix_settings`. Además, `send_notification` notifica a Matrix cuando un post transiciona de no-publicado a `publish` (hook `transition_post_status`, prioridad 20), usando `message_template` (por defecto `{title} - {url}`); los updates de posts ya publicados no notifican.
 - **PocketID / Mastodon**: solo páginas de admin de configuración (`src/admin_pages.rs`; opciones `atareao_pocketid_settings`, `atareao_mastodon_settings`). La lógica OIDC/ActivityPub es roadmap (T4.5+).
 
 ## Formulario de contacto
@@ -69,7 +69,7 @@ Registrados en `src/lib.rs` con `include_str!("../blocks/<b>/block.json")`.
 - `cargo build -p wprs --bin wprs`: OK.
 
 ## Follow-ups
-- **T4.1/T4.2/T4.4 (auto-anuncio al publicar)**: no implementado. La Matrix entregada es la del *contact-form*; el hook `transition_post_status` y `send_notification(post)` de publicación quedan pendientes y requieren delta de spec.
+- **T4.1/T4.2/T4.4 implementadas.** Limitación conocida: registrar `transition_post_status` hace que el core `publish_post` devuelva `unsupported` (guard `require_unhooked`), de modo que los posts programados (`future`) vía cron no se publican y se aborta la pasada de cron completa. Seguimiento en el issue de core #42 (relajar el guard o exponer un hook de transición propio). Validar en WP real vía #37.
 - T4.5+ PocketID OIDC / Mastodon webhooks: roadmap.
 - TOC por tutorial (`tutorial-nav` / `single-capitulo`): requiere delta de spec.
 - Nit WYSIWYG (hints/acciones) y comentario de `style.css`.

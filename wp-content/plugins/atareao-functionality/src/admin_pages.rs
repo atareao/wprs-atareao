@@ -203,6 +203,16 @@ fn render_matrix_page<C: AtareaoContext>(
         "textarea",
     ));
 
+    // Notification template (optional)
+    out.push_str(&form_row(
+        "Publication Notification Template (optional)",
+        "atareao_matrix_message_template",
+        "message_template",
+        "Template for the notification sent when a post is first published. Use {title}, {url}, {excerpt}. Leave empty for the default.",
+        &settings.message_template,
+        "textarea",
+    ));
+
     out.push_str("</tbody></table>");
 
     out.push_str("<p class=\"submit\">");
@@ -508,6 +518,9 @@ fn handle_matrix_page<C: AtareaoContext>(cx: &mut C, req: &AdminPageRequest) -> 
                 .post_str("atareao_matrix_access_token")
                 .unwrap_or_default(),
             template: req.post_str("atareao_matrix_template").unwrap_or_default(),
+            message_template: req
+                .post_str("atareao_matrix_message_template")
+                .unwrap_or_default(),
         };
 
         if let Err(err) = save_matrix_settings(cx, &settings) {

@@ -111,6 +111,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         podcast_player::register_podcast_render_callback(cx);
         contact_form::register_contact_form_render_callback(cx);
         contact_form::register_contact_form_handler(cx);
+        integrations::matrix::register_matrix_publish_notification(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -520,6 +521,23 @@ mod tests {
                 .tags
                 .iter()
                 .any(|(tag, _, _)| tag == "%tutorial_slug%")
+        );
+    }
+
+    #[test]
+    fn load_registers_the_matrix_publish_notification() {
+        let mut registry = PluginRegistry::<TestCtx>::new();
+        registry
+            .register(Arc::new(AtareaoFunctionalityPlugin))
+            .expect("register plugin");
+
+        let mut cx = TestCtx::new();
+        let errors = registry.load_active(&[AtareaoFunctionalityPlugin::FILE.to_owned()], &mut cx);
+        assert!(errors.is_empty(), "load must not fail: {errors:?}");
+
+        assert!(
+            wprs_sdk::hooks::has_action(&mut cx, "transition_post_status"),
+            "load must register the Matrix publish notification"
         );
     }
 

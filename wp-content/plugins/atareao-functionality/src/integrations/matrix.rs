@@ -14,16 +14,27 @@ use crate::html::escape_html;
 use crate::integrations::settings::decode_settings;
 use serde::{Deserialize, Serialize};
 use wprs_http_client::RequestArgs;
-use wprs_php::Value as PhpValue;
+use wprs_php::{Value, Value as PhpValue};
 
 /// Clave de la opción única de configuración Matrix en `wp_options`.
 pub const MATRIX_OPTION_KEY: &str = "atareao_matrix_settings";
 
-/// Plantilla usada cuando la configuración no define una.
+/// Plantilla usada cuando la configuración no define una para el contacto.
 pub const DEFAULT_TEMPLATE: &str = "{name} <{email}>\nAsunto: {subject}\n\n{message}";
 
+/// Plantilla de notificación de publicación usada cuando la configuración no
+/// define una. Incluye título, URL y extracto, como exige la spec.
+pub const DEFAULT_NOTIFICATION_TEMPLATE: &str = "{title} - {url}\n{excerpt}";
+
+/// Prioridad del hook `transition_post_status`.
+///
+/// Debe ser **>= 20**: los callbacks core corren hasta la prioridad 20 y el
+/// guardado REST rechaza el publish (`unsupported("transition callbacks before
+/// the core ones")`) si hay algún callback por debajo.
+pub const TRANSITION_PRIORITY: i64 = 20;
+
 /// Configuración Matrix persistida como JSON en `wp_options`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MatrixConfig {
     /// Base del homeserver, p. ej. `https://matrix.example.com`.
@@ -32,8 +43,25 @@ pub struct MatrixConfig {
     pub room_id: String,
     /// Token del bot; viaja solo en la cabecera `Authorization`.
     pub access_token: String,
-    /// Plantilla del mensaje con `{name}`, `{email}`, `{subject}` y `{message}`.
+    /// Plantilla del mensaje de contacto con `{name}`, `{email}`, `{subject}`
+    /// y `{message}`.
     pub template: String,
+    /// Plantilla de la notificación de publicación con `{title}`, `{url}` y
+    /// `{excerpt}`. Vacía → [`DEFAULT_NOTIFICATION_TEMPLATE`].
+    pub message_template: String,
+}
+
+/// `Debug` manual: el token nunca debe aparecer en logs ni en mensajes de test.
+impl std::fmt::Debug for MatrixConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatrixConfig")
+            .field("homeserver", &self.homeserver)
+            .field("room_id", &self.room_id)
+            .field("access_token", &"<redacted>")
+            .field("template", &self.template)
+            .field("message_template", &self.message_template)
+            .finish()
+    }
 }
 
 impl MatrixConfig {
@@ -114,30 +142,18 @@ pub fn save_config<C: AtareaoContext>(cx: &mut C, config: &MatrixConfig) -> Resu
         .map(|_| ())
 }
 
-/// Sustituye `{name}`, `{email}`, `{subject}` y `{message}` en `template`.
+/// Sustituye `placeholders` en `template` en una sola pasada.
 ///
-/// Los placeholders desconocidos se preservan literales. Una plantilla vacía
-/// (o solo espacios) cae a [`DEFAULT_TEMPLATE`].
-pub fn render_template(template: &str, message: &ContactMessage) -> String {
-    let template = if template.trim().is_empty() {
-        DEFAULT_TEMPLATE
-    } else {
-        template
-    };
-    // Una sola pasada: los placeholders insertados no se vuelven a expandir,
-    // así un `{message}` dentro de un nombre se entrega literal.
-    let substitutions = [
-        ("{name}", message.name.as_str()),
-        ("{email}", message.email.as_str()),
-        ("{subject}", message.subject.as_str()),
-        ("{message}", message.body.as_str()),
-    ];
+/// Los placeholders desconocidos se preservan literales y los valores
+/// insertados no se vuelven a expandir: un `{message}` dentro de un nombre se
+/// entrega tal cual.
+fn substitute(template: &str, placeholders: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let candidate = &rest[start..];
-        match substitutions
+        match placeholders
             .iter()
             .find_map(|(key, value)| candidate.strip_prefix(key).map(|tail| (*value, tail)))
         {
@@ -155,12 +171,103 @@ pub fn render_template(template: &str, message: &ContactMessage) -> String {
     out
 }
 
-/// Construye el payload Matrix a partir del texto renderizado.
+/// Sustituye `{name}`, `{email}`, `{subject}` y `{message}` en `template`.
 ///
-/// `body` es el texto plano y `formatted_body` el mismo texto escapado con los
-/// saltos de línea convertidos en `<br />`.
-pub fn build_payload(template: &str, message: &ContactMessage) -> MatrixPayload {
-    let body = render_template(template, message);
+/// Los placeholders desconocidos se preservan literales. Una plantilla vacía
+/// (o solo espacios) cae a [`DEFAULT_TEMPLATE`].
+pub fn render_template(template: &str, message: &ContactMessage) -> String {
+    let template = if template.trim().is_empty() {
+        DEFAULT_TEMPLATE
+    } else {
+        template
+    };
+    substitute(
+        template,
+        &[
+            ("{name}", message.name.as_str()),
+            ("{email}", message.email.as_str()),
+            ("{subject}", message.subject.as_str()),
+            ("{message}", message.body.as_str()),
+        ],
+    )
+}
+
+/// Valores del post que viajan en la notificación de publicación.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostNotification {
+    pub title: String,
+    pub url: String,
+    pub excerpt: String,
+}
+
+/// Extrae título, URL y extracto de un `WP_Post` (`Value::Object`).
+///
+/// La URL es el `guid`, que WordPress clásico mantiene igual al permalink del
+/// post publicado; si viene vacío se compone con `home` y `post_name`.
+pub fn notification_from_post<C: AtareaoContext>(cx: &mut C, post: &Value) -> PostNotification {
+    let guid = post_prop(post, "guid");
+    let url = if guid.trim().is_empty() {
+        permalink_fallback(cx, &post_prop(post, "post_name"))
+    } else {
+        guid
+    };
+    PostNotification {
+        title: post_prop(post, "post_title"),
+        url,
+        excerpt: post_prop(post, "post_excerpt"),
+    }
+}
+
+/// Lee una propiedad escalar de un `WP_Post`; ausente o no escalar → `""`.
+fn post_prop(post: &Value, name: &str) -> String {
+    let Value::Object { properties, .. } = post else {
+        return String::new();
+    };
+    properties
+        .get_bytes(name.as_bytes())
+        .map(|value| String::from_utf8_lossy(&value.to_string_bytes()).into_owned())
+        .unwrap_or_default()
+}
+
+/// Compone `home` + `post_name` cuando el post no trae `guid`.
+fn permalink_fallback<C: AtareaoContext>(cx: &mut C, slug: &str) -> String {
+    let slug = slug.trim();
+    if slug.is_empty() {
+        return String::new();
+    }
+    let home = match wprs_options::get(cx, "home", None) {
+        Ok(Value::String(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => String::new(),
+    };
+    let home = home.trim().trim_end_matches('/');
+    if home.is_empty() {
+        return String::new();
+    }
+    format!("{home}/{slug}/")
+}
+
+/// Sustituye `{title}`, `{url}` y `{excerpt}` en la plantilla de notificación.
+///
+/// Una plantilla vacía (o solo espacios) cae a
+/// [`DEFAULT_NOTIFICATION_TEMPLATE`].
+pub fn render_notification(template: &str, notice: &PostNotification) -> String {
+    let template = if template.trim().is_empty() {
+        DEFAULT_NOTIFICATION_TEMPLATE
+    } else {
+        template
+    };
+    substitute(
+        template,
+        &[
+            ("{title}", notice.title.as_str()),
+            ("{url}", notice.url.as_str()),
+            ("{excerpt}", notice.excerpt.as_str()),
+        ],
+    )
+}
+
+/// Compone el `m.room.message` con el texto plano ya renderizado.
+fn payload_from_body(body: String) -> MatrixPayload {
     let formatted_body = escape_html(&body).replace('\n', "<br />");
     MatrixPayload {
         msgtype: "m.text",
@@ -170,21 +277,31 @@ pub fn build_payload(template: &str, message: &ContactMessage) -> MatrixPayload 
     }
 }
 
-/// Envía el mensaje. Un único `wp_remote_post` con `Authorization: Bearer`.
+/// Construye el payload Matrix del mensaje de contacto.
+pub fn build_payload(template: &str, message: &ContactMessage) -> MatrixPayload {
+    payload_from_body(render_template(template, message))
+}
+
+/// Construye el payload Matrix de la notificación de publicación.
+pub fn build_notification_payload(template: &str, notice: &PostNotification) -> MatrixPayload {
+    payload_from_body(render_notification(template, notice))
+}
+
+/// Envía `payload` a la sala: un único `wp_remote_post` con
+/// `Authorization: Bearer`.
 ///
 /// Solo `200..=299` cuenta como éxito. El token, el payload y la respuesta
 /// cruda del homeserver nunca se registran ni se incluyen en el error.
-pub fn send_contact_message<C: AtareaoContext>(
+fn deliver<C: AtareaoContext>(
     cx: &mut C,
     config: &MatrixConfig,
-    message: &ContactMessage,
+    payload: &MatrixPayload,
 ) -> Result<(), MatrixError> {
     if !config.is_configured() {
         return Err(MatrixError::NotConfigured);
     }
     let endpoint = config.send_endpoint(&config.room_id)?;
-    let payload = build_payload(&config.template, message);
-    let body = serde_json::to_vec(&payload).map_err(|_| MatrixError::Response)?;
+    let body = serde_json::to_vec(payload).map_err(|_| MatrixError::Response)?;
 
     let args = RequestArgs {
         timeout: Some(10.0),
@@ -211,15 +328,94 @@ pub fn send_contact_message<C: AtareaoContext>(
 
     let status = response.response.code;
     if (200..=299).contains(&status) {
-        tracing::debug!(status, room_id = %config.room_id, "contact message delivered to matrix");
+        tracing::debug!(status, room_id = %config.room_id, "matrix message delivered");
         Ok(())
     } else {
         tracing::warn!(
             status,
             room_id = %config.room_id,
-            "matrix rejected the contact message"
+            "matrix rejected the message"
         );
         Err(MatrixError::Http { status })
+    }
+}
+
+/// Envía el mensaje de contacto con la plantilla de contacto.
+pub fn send_contact_message<C: AtareaoContext>(
+    cx: &mut C,
+    config: &MatrixConfig,
+    message: &ContactMessage,
+) -> Result<(), MatrixError> {
+    let payload = build_payload(&config.template, message);
+    deliver(cx, config, &payload)
+}
+
+/// Envía la notificación de publicación con `message_template`.
+pub fn send_notification<C: AtareaoContext>(
+    cx: &mut C,
+    config: &MatrixConfig,
+    notice: &PostNotification,
+) -> Result<(), MatrixError> {
+    let payload = build_notification_payload(&config.message_template, notice);
+    deliver(cx, config, &payload)
+}
+
+/// Registra el anuncio de Matrix al publicar un post.
+///
+/// El hook `transition_post_status` recibe `(new_status, old_status, post)`.
+/// Solo se notifica la primera transición a `publish`: las actualizaciones de
+/// un post ya publicado no generan mensaje.
+///
+/// La prioridad es [`TRANSITION_PRIORITY`], no 10: los callbacks core de
+/// `transition_post_status` corren hasta la prioridad 20 y el guardado REST
+/// rechaza el publish (`unsupported("transition callbacks before the core
+/// ones")`) si hay algún callback por debajo.
+pub fn register_matrix_publish_notification<C: AtareaoContext + 'static>(cx: &mut C) {
+    wprs_sdk::hooks::add_action_dynamic(
+        cx,
+        "transition_post_status",
+        TRANSITION_PRIORITY,
+        3,
+        |cx, args| {
+            notify_published_post(cx, args);
+        },
+    );
+}
+
+/// Cuerpo del hook `transition_post_status` (`args[2]` es el post).
+pub fn notify_published_post<C: AtareaoContext>(cx: &mut C, args: &[Value]) {
+    let status = |index: usize| {
+        args.get(index)
+            .map(|value| String::from_utf8_lossy(&value.to_string_bytes()).into_owned())
+            .unwrap_or_default()
+    };
+    if status(0) != "publish" || status(1) == "publish" {
+        return;
+    }
+    let Some(post) = args.get(2) else {
+        tracing::warn!("transition_post_status fired without a post");
+        return;
+    };
+    let notice = notification_from_post(cx, post);
+    if notice.title.trim().is_empty() {
+        tracing::debug!("published post without title; skipping matrix notification");
+        return;
+    }
+    let config = load_config(cx);
+    if !config.is_configured() {
+        tracing::warn!(
+            room_id = %config.room_id,
+            "matrix notification skipped: matrix is not configured"
+        );
+        return;
+    }
+    match send_notification(cx, &config, &notice) {
+        Ok(()) => tracing::info!(room_id = %config.room_id, "Matrix notification sent"),
+        Err(err) => tracing::warn!(
+            room_id = %config.room_id,
+            error = %err,
+            "matrix publish notification failed"
+        ),
     }
 }
 
@@ -235,6 +431,7 @@ mod tests {
             room_id: "!room:example.com".to_string(),
             access_token: "s3cr3t".to_string(),
             template: String::new(),
+            message_template: String::new(),
         }
     }
 
@@ -524,6 +721,338 @@ mod tests {
         assert!(
             !rendered.contains("revoked"),
             "el error no debe incluir la respuesta cruda: {rendered}"
+        );
+    }
+
+    // =========================================================================
+    // Notificación de publicación — helpers
+    // =========================================================================
+
+    /// Configuración con la plantilla de notificación de publicación.
+    fn notification_config() -> MatrixConfig {
+        MatrixConfig {
+            message_template: "{title} - {url}\n{excerpt}".to_string(),
+            ..configured()
+        }
+    }
+
+    /// `WP_Post` mínimo con las propiedades que lee la notificación.
+    fn wp_post(title: &str, excerpt: &str, guid: &str, slug: &str) -> Value {
+        let mut properties = wprs_php::PhpArray::new();
+        for (name, value) in [
+            ("post_title", title),
+            ("post_excerpt", excerpt),
+            ("guid", guid),
+            ("post_name", slug),
+            ("post_type", "tutorial"),
+            ("post_status", "publish"),
+        ] {
+            properties.insert(
+                wprs_php::Key::from_bytes(name.as_bytes().to_vec()),
+                Value::String(value.as_bytes().to_vec()),
+            );
+        }
+        Value::Object {
+            class: "WP_Post".to_owned(),
+            properties,
+        }
+    }
+
+    /// Configura la opción Matrix con `config` (JSON, como la guarda el admin).
+    fn store_config(cx: &mut TestCtx, config: &MatrixConfig) {
+        let json = serde_json::to_string(config).expect("la configuración debe serializarse");
+        cx.set_option(MATRIX_OPTION_KEY, &json);
+    }
+
+    // =========================================================================
+    // Escenario 1 — draft → publish envía UNA notificación
+    // =========================================================================
+
+    #[test]
+    fn transition_to_publish_sends_one_notification_to_matrix() {
+        let mut cx = TestCtx::new();
+        store_config(&mut cx, &notification_config());
+        let captured = mock_http(&mut cx, vec![response_value(200, r#"{"event_id":"$evt"}"#)]);
+        register_matrix_publish_notification(&mut cx);
+
+        wprs_sdk::hooks::do_action_dynamic(
+            &mut cx,
+            "transition_post_status",
+            &[
+                Value::String(b"publish".to_vec()),
+                Value::String(b"draft".to_vec()),
+                wp_post(
+                    "Nuevo tutorial",
+                    "Resumen del tutorial",
+                    "https://atareao.es/tutorial/nuevo/",
+                    "nuevo-tutorial",
+                ),
+            ],
+        );
+
+        let requests = captured.lock().expect("mutex no envenenado").clone();
+        assert_eq!(requests.len(), 1, "exactamente una notificación");
+        let request = &requests[0];
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://matrix.example.com/_matrix/client/v3/rooms/!room:example.com/send/m.room.message"
+        );
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                    && value == "Bearer s3cr3t"),
+            "falta el Bearer: {:?}",
+            request.headers
+        );
+    }
+
+    /// El guardado REST rechaza el publish si hay callbacks de
+    /// `transition_post_status` antes de la prioridad 20 (los core).
+    #[test]
+    fn the_publish_hook_runs_after_the_core_callbacks() {
+        let mut cx = TestCtx::new();
+        register_matrix_publish_notification(&mut cx);
+
+        let priority = wprs_sdk::core_hooks::HookContext::hooks(&mut cx)
+            .lowest_priority("transition_post_status");
+        assert!(
+            priority.is_some_and(|priority| priority >= TRANSITION_PRIORITY),
+            "prioridad {priority:?} bloquea el publish por REST"
+        );
+    }
+
+    /// El cuerpo que se serializa no es observable desde `pre_http_request`;
+    /// el contrato se ancla sobre el mismo constructor que usa el envío.
+    #[test]
+    fn notification_payload_carries_title_url_and_excerpt() {
+        let mut cx = TestCtx::new();
+        let post = wp_post(
+            "Nuevo tutorial",
+            "Resumen del tutorial",
+            "https://atareao.es/tutorial/nuevo/",
+            "nuevo-tutorial",
+        );
+        let notice = notification_from_post(&mut cx, &post);
+        let payload = build_notification_payload(&notification_config().message_template, &notice);
+        let json = serde_json::to_value(&payload).expect("el payload debe serializarse");
+
+        assert_eq!(json["msgtype"], "m.text");
+        assert_eq!(json["format"], "org.matrix.custom.html");
+        let body = json["body"].as_str().unwrap_or_default();
+        for expected in [
+            "Nuevo tutorial",
+            "https://atareao.es/tutorial/nuevo/",
+            "Resumen del tutorial",
+        ] {
+            assert!(body.contains(expected), "falta {expected:?} en {body}");
+        }
+    }
+
+    #[test]
+    fn notification_from_post_reads_title_url_and_excerpt() {
+        let mut cx = TestCtx::new();
+        let notice = notification_from_post(
+            &mut cx,
+            &wp_post(
+                "Nuevo tutorial",
+                "Resumen",
+                "https://atareao.es/tutorial/nuevo/",
+                "nuevo-tutorial",
+            ),
+        );
+
+        assert_eq!(
+            notice,
+            PostNotification {
+                title: "Nuevo tutorial".to_string(),
+                url: "https://atareao.es/tutorial/nuevo/".to_string(),
+                excerpt: "Resumen".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn notification_url_falls_back_to_home_and_slug_without_guid() {
+        let mut cx = TestCtx::new();
+        let notice = notification_from_post(&mut cx, &wp_post("Solo título", "", "", "mi-post"));
+
+        assert_eq!(notice.url, "http://example.com/mi-post/");
+    }
+
+    #[test]
+    fn notification_url_is_empty_without_guid_home_or_slug() {
+        let mut cx = TestCtx::new();
+        let notice = notification_from_post(&mut cx, &Value::Null);
+
+        assert_eq!(notice, PostNotification::default());
+    }
+
+    #[test]
+    fn render_notification_falls_back_to_a_default_with_title_url_and_excerpt() {
+        let notice = PostNotification {
+            title: "Título".to_string(),
+            url: "https://atareao.es/x/".to_string(),
+            excerpt: "Resumen".to_string(),
+        };
+        let rendered = render_notification("  ", &notice);
+
+        for expected in ["Título", "https://atareao.es/x/", "Resumen"] {
+            assert!(
+                rendered.contains(expected),
+                "falta {expected:?}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_notification_substitutes_known_placeholders_and_keeps_unknown() {
+        let notice = PostNotification {
+            title: "Título".to_string(),
+            url: "https://atareao.es/x/".to_string(),
+            excerpt: "Resumen".to_string(),
+        };
+
+        assert_eq!(
+            render_notification("{title}|{url}|{excerpt}|{name}", &notice),
+            "Título|https://atareao.es/x/|Resumen|{name}"
+        );
+    }
+
+    // =========================================================================
+    // Escenario 2 — publish → publish NO notifica
+    // =========================================================================
+
+    #[test]
+    fn publish_to_publish_sends_no_notification() {
+        let mut cx = TestCtx::new();
+        store_config(&mut cx, &notification_config());
+        let captured = mock_http(&mut cx, Vec::new());
+        register_matrix_publish_notification(&mut cx);
+
+        wprs_sdk::hooks::do_action_dynamic(
+            &mut cx,
+            "transition_post_status",
+            &[
+                Value::String(b"publish".to_vec()),
+                Value::String(b"publish".to_vec()),
+                wp_post("Tutorial", "Resumen", "https://atareao.es/x/", "x"),
+            ],
+        );
+
+        assert!(
+            captured.lock().expect("mutex").is_empty(),
+            "una actualización de un post publicado no notifica"
+        );
+    }
+
+    #[test]
+    fn transitions_that_do_not_publish_send_no_notification() {
+        for (new, old) in [
+            ("draft", "draft"),
+            ("future", "draft"),
+            ("trash", "publish"),
+            ("private", "draft"),
+        ] {
+            let mut cx = TestCtx::new();
+            store_config(&mut cx, &notification_config());
+            let captured = mock_http(&mut cx, Vec::new());
+            register_matrix_publish_notification(&mut cx);
+
+            wprs_sdk::hooks::do_action_dynamic(
+                &mut cx,
+                "transition_post_status",
+                &[
+                    Value::String(new.as_bytes().to_vec()),
+                    Value::String(old.as_bytes().to_vec()),
+                    wp_post("Tutorial", "Resumen", "https://atareao.es/x/", "x"),
+                ],
+            );
+
+            assert!(
+                captured.lock().expect("mutex").is_empty(),
+                "{old}->{new} no debe notificar"
+            );
+        }
+    }
+
+    #[test]
+    fn a_post_without_title_is_not_notified() {
+        let mut cx = TestCtx::new();
+        store_config(&mut cx, &notification_config());
+        let captured = mock_http(&mut cx, Vec::new());
+        register_matrix_publish_notification(&mut cx);
+
+        wprs_sdk::hooks::do_action_dynamic(
+            &mut cx,
+            "transition_post_status",
+            &[
+                Value::String(b"publish".to_vec()),
+                Value::String(b"draft".to_vec()),
+                wp_post("  ", "", "https://atareao.es/x/", "x"),
+            ],
+        );
+
+        assert!(captured.lock().expect("mutex").is_empty());
+    }
+
+    // =========================================================================
+    // Configuración ausente o inválida — sin panic ni petición
+    // =========================================================================
+
+    #[test]
+    fn missing_configuration_sends_no_notification() {
+        let mut cx = TestCtx::new();
+        let captured = mock_http(&mut cx, Vec::new());
+        register_matrix_publish_notification(&mut cx);
+
+        wprs_sdk::hooks::do_action_dynamic(
+            &mut cx,
+            "transition_post_status",
+            &[
+                Value::String(b"publish".to_vec()),
+                Value::String(b"draft".to_vec()),
+                wp_post("Tutorial", "Resumen", "https://atareao.es/x/", "x"),
+            ],
+        );
+
+        assert!(captured.lock().expect("mutex").is_empty());
+    }
+
+    #[test]
+    fn corrupt_configuration_sends_no_notification_and_does_not_panic() {
+        let mut cx = TestCtx::new();
+        cx.set_option(MATRIX_OPTION_KEY, "{not json");
+        let captured = mock_http(&mut cx, Vec::new());
+        register_matrix_publish_notification(&mut cx);
+
+        wprs_sdk::hooks::do_action_dynamic(
+            &mut cx,
+            "transition_post_status",
+            &[
+                Value::String(b"publish".to_vec()),
+                Value::String(b"draft".to_vec()),
+                wp_post("Tutorial", "Resumen", "https://atareao.es/x/", "x"),
+            ],
+        );
+
+        assert!(captured.lock().expect("mutex").is_empty());
+    }
+
+    #[test]
+    fn send_notification_requires_a_configured_homeserver() {
+        let mut cx = TestCtx::new();
+        let notice = PostNotification {
+            title: "Tutorial".to_string(),
+            url: "https://atareao.es/x/".to_string(),
+            excerpt: String::new(),
+        };
+
+        assert_eq!(
+            send_notification(&mut cx, &MatrixConfig::default(), &notice),
+            Err(MatrixError::NotConfigured)
         );
     }
 }
