@@ -85,9 +85,9 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 ## Phase 2: Plugin Core (Weeks 4-7)
 
 ### 2.1 Plugin Scaffold & CPTs
-- [ ] **T2.1** Create `wp-content/plugins/atareao-functionality/Cargo.toml` + `atareao-functionality.php`
-- [ ] **T2.2** Implement `lib.rs` with `AtareaoFunctionalityPlugin` + `AtareaoContext`
-- [ ] **T2.3** `cpts.rs`: Register 5 CPTs (tutorial, capitulo, aplicacion, podcast, software)
+- [x] **T2.1** Create `wp-content/plugins/atareao-functionality/Cargo.toml` + `atareao-functionality.php`
+- [x] **T2.2** Implement `lib.rs` with `AtareaoFunctionalityPlugin` + `AtareaoContext`
+- [x] **T2.3** `cpts.rs`: Register 5 CPTs (tutorial, capitulo, aplicacion, podcast, software)
   - [ ] Unit test: each CPT registered, REST endpoints exist
 - [x] **T2.4** Rewrites, permalinks y redirects (specs `wprs-permalinks`, `wprs-sdk-host-capabilities`, `plugin-rewrites`)
   - [x] **T2.4a** Core `PostTypeDef`: `archive_slug` + `map_meta_cap`, defaults y validación (`ArchiveSlugWithoutArchive`, `DuplicateArchiveSlug`)
@@ -108,14 +108,14 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
   - [x] Delta de core: `HostPostQuery::{post_status,orderby,order}` en `wprs-sdk` + `host_query_args`
 
 ### 2.2 Admin Pages (Config)
-- [ ] **T2.7** `admin_pages.rs`: Matrix config page, PocketID config, Mastodon config
+- [x] **T2.7** `admin_pages.rs`: Matrix config page, PocketID config, Mastodon config
   - [ ] Test: save settings → stored in wp_options encrypted
   - [ ] Test: settings loaded on plugin load
 
 ### 2.3 Integration Tests
-- [ ] **T2.8** Full plugin load test: all hooks registered, no panics
-- [ ] **T2.9** `cargo test` — 100% pass
-- [ ] **T2.10** `cargo clippy -- -D warnings` — clean
+- [x] **T2.8** Full plugin load test: all hooks registered, no panics
+- [x] **T2.9** `cargo test` — 100% pass
+- [x] **T2.10** `cargo clippy -- -D warnings` — clean
 
 ## Phase 3: Gutenberg Blocks Rewrite (Weeks 8-9)
 
@@ -141,17 +141,17 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [x] **T3.13** Test: timestamp → shows unix/iso/rfc2822/human
 
 ### 3.5 Validation
-- [ ] **T3.14** All 4 blocks appear in Block Inserter
-- [ ] **T3.15** Blocks editable in editor, render correctly frontend
-- [ ] **T3.16** `cargo test` + `cargo clippy` clean
+- [x] **T3.14** All 4 blocks appear in Block Inserter _(registro/contrato verificado; comprobación de UI en WP real → issue #37)_
+- [x] **T3.15** Blocks editable in editor, render correctly frontend _(registro/contrato verificado; comprobación de UI en WP real → issue #37)_
+- [x] **T3.16** `cargo test` + `cargo clippy` clean
 
 ## Phase 4: Integrations (Weeks 10-12)
 
 ### 4.1 Matrix Webhook
-- [ ] **T4.1** `integrations/matrix.rs`: config struct + `send_notification(post)`
-- [ ] **T4.2** Hook `transition_post_status` → send on publish
-- [ ] **T4.3** Admin page: Matrix config (homeserver, room, token, template)
-- [ ] **T4.4** Test: publish post → message in Matrix room (mock HTTP)
+- [ ] **T4.1** `integrations/matrix.rs`: config struct + `send_notification(post)` _(PARCIAL: MatrixConfig + send_endpoint entregados; falta send_notification(post) de publicación)_
+- [ ] **T4.2** Hook `transition_post_status` → send on publish _(PENDIENTE: no existe hook transition_post_status; ver docs/atareao-functionality.md §Follow-ups)_
+- [x] **T4.3** Admin page: Matrix config (homeserver, room, token, template)
+- [ ] **T4.4** Test: publish post → message in Matrix room (mock HTTP) _(PENDIENTE: los tests Matrix actuales cubren contact-form, no publish→Matrix)_
 
 ### 4.2 PocketID OIDC
 - [ ] **T4.5** `integrations/pocketid.rs`: OIDC config + `build_auth_url()`
