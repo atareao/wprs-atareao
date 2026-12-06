@@ -1,0 +1,34 @@
+/**
+ * Bloque Podcast Player — estilos del editor.
+ *
+ * `style.css` también se carga en el editor (scope `Both`), así que aquí solo
+ * se neutraliza la caja del front para dejar el placeholder limpio sobre el
+ * lienzo, sin duplicar tokens ni colores.
+ */
+
+/* El contenedor del editor es una caja neutra, no el reproductor del front. */
+.wp-block-atareao-podcast-player.atareao-podcast-player-preview {
+    display: block;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    color-scheme: normal;
+}
+
+.atareao-podcast-player-preview .components-placeholder {
+    width: 100%;
+}
+
+/* Episodio elegido / estado del lienzo. */
+.atareao-podcast-player-preview__status {
+    margin: 0;
+    font-weight: 600;
+}
+
+/* Avisos de SSR y de store no disponible. */
+.atareao-podcast-player-preview__hint {
+    margin: 0.35rem 0 0;
+    font-size: 0.8rem;
+    opacity: 0.85;
+}

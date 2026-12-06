@@ -31,8 +31,13 @@ const SEO_POST_TYPES: &[&str] = &[
     "software",
 ];
 
+/// `episodeId` binding key: the post id itself, emitted as a number so the
+/// `number` block attribute accepts it without coercion.
+const ID_BINDING_KEY: &str = "id";
+
 /// Keys resolved by the `atareao/podcast` Block Bindings source.
 const PODCAST_BINDING_KEYS: &[&str] = &[
+    ID_BINDING_KEY,
     AUDIO_META,
     NUMBER_META,
     SEASON_META,
@@ -111,7 +116,7 @@ fn seo_description_value<C: AtareaoContext>(cx: &mut C, post_id: i64) -> Option<
     Some(PhpValue::String(description.into_bytes()))
 }
 
-/// Resolve `atareao/podcast`: one of the episode meta keys.
+/// Resolve `atareao/podcast`: the post id or one of the episode meta keys.
 fn resolve_podcast_binding<C: AtareaoContext>(
     cx: &mut C,
     args: &PhpArray,
@@ -123,6 +128,9 @@ fn resolve_podcast_binding<C: AtareaoContext>(
         return None;
     }
     let post_id = resolve_binding_post(cx, args, block_context)?;
+    if key == ID_BINDING_KEY {
+        return Some(PhpValue::Int(post_id));
+    }
     non_empty_meta(cx, post_id, key).map(|value| PhpValue::String(value.into_bytes()))
 }
 

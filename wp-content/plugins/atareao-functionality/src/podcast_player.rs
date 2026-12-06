@@ -1,13 +1,69 @@
 //! Podcast Player block — server-side render for `atareao/podcast-player`.
 //!
-//! Provides an `<audio>` player with enclosure URL and formatted duration,
-//! plus a fallback when no enclosure is available.
+//! Provides an `<audio>` player with enclosure URL, theme, formatted duration
+//! and an optional download link, plus a fallback when no playable enclosure is
+//! available. No client-side JavaScript: the whole player is server-rendered.
+
+use crate::AtareaoContext;
+use crate::meta::{AUDIO_META, DOWNLOAD_URL_META, DURATION_META};
+use serde_json::Value as Json;
+use wprs_sdk::php::{Key, Value};
+
+/// Tema visual del reproductor (`theme` en `block.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PodcastTheme {
+    Light,
+    Dark,
+    /// Valor por defecto y destino de cualquier valor desconocido.
+    #[default]
+    Auto,
+}
+
+impl PodcastTheme {
+    /// Slug emitido en `data-theme` y aceptado por `block.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Parseo tolerante: cualquier valor fuera del enum cae a [`Self::Auto`].
+    fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::Auto,
+        }
+    }
+}
 
 /// Atributos del bloque `atareao/podcast-player`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PodcastPlayerAttributes {
+    /// Atributo `postId`: episodio fijado a mano en el editor.
+    pub post_id: u32,
+    /// Atributo `episodeId`: puede llegar resuelto por Block Bindings.
     pub episode_id: u32,
+    pub auto_play: bool,
+    pub show_download: bool,
+    pub theme: PodcastTheme,
+}
+
+impl Default for PodcastPlayerAttributes {
+    /// Los defaults declarados en `block.json`; el editor y el SSR deben
+    /// coincidir con ellos.
+    fn default() -> Self {
+        Self {
+            post_id: 0,
+            episode_id: 0,
+            auto_play: false,
+            show_download: true,
+            theme: PodcastTheme::Auto,
+        }
+    }
 }
 
 /// Episodio resuelto para el render.
@@ -16,6 +72,7 @@ pub struct PodcastEpisode {
     pub id: u32,
     pub enclosure_url: Option<String>,
     pub duration_seconds: Option<u32>,
+    pub download_url: Option<String>,
 }
 
 /// Escapa caracteres HTML especiales para prevenir XSS en atributos.
@@ -25,6 +82,16 @@ fn escape_html(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#x27;")
+}
+
+/// Solo las URLs absolutas `http`/`https` se emiten como `src`/`href`.
+///
+/// Rechaza `javascript:`, `data:` y cualquier URL relativa o sin host.
+fn is_safe_url(url: &str) -> bool {
+    match url::Url::parse(url) {
+        Ok(parsed) => matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(),
+        Err(_) => false,
+    }
 }
 
 /// Resultado del render server-side.
@@ -48,48 +115,185 @@ pub fn format_duration(seconds: Option<u32>) -> String {
     format!("{}:{:02}", minutes, remaining_seconds)
 }
 
-/// Render del bloque. Devuelve `Fallback` si el episodio no tiene enclosure.
+/// Render del bloque. Devuelve `Fallback` si el episodio no tiene un enclosure
+/// `http`/`https` reproducible.
 ///
-/// `_attrs` está reservado para futura integración con Block Bindings (episode_id resuelto vía binding).
+/// `_attrs` no interviene en esta decisión (tema, autoplay y descarga se
+/// resuelven en [`render_podcast_player_html`]); se mantiene en la firma para
+/// los consumidores existentes.
 pub fn render_podcast_player(
     _attrs: &PodcastPlayerAttributes,
     episode: &PodcastEpisode,
 ) -> PodcastPlayerRender {
-    match &episode.enclosure_url {
-        Some(url) if !url.is_empty() => {
-            let duration = format_duration(episode.duration_seconds);
-            PodcastPlayerRender::Player {
-                enclosure_url: url.clone(),
-                duration,
-            }
-        }
-        _ => PodcastPlayerRender::Fallback,
+    match episode
+        .enclosure_url
+        .as_deref()
+        .filter(|url| is_safe_url(url))
+    {
+        Some(url) => PodcastPlayerRender::Player {
+            enclosure_url: url.to_owned(),
+            duration: format_duration(episode.duration_seconds),
+        },
+        None => PodcastPlayerRender::Fallback,
     }
 }
 
+/// Contenedor del fallback: sin `<audio>` y con el tema resuelto.
+fn render_fallback_html(theme: PodcastTheme) -> String {
+    format!(
+        r#"<div class="wp-block-atareao-podcast-player" data-theme="{}"><div class="fallback">No audio available</div></div>"#,
+        theme.as_str()
+    )
+}
+
+/// Enlace de descarga, solo con `showDownload` y una `_download_url` segura.
+fn download_link(attrs: &PodcastPlayerAttributes, episode: &PodcastEpisode) -> Option<String> {
+    if !attrs.show_download {
+        return None;
+    }
+    let href = episode
+        .download_url
+        .as_deref()
+        .filter(|url| is_safe_url(url))?;
+    Some(format!(
+        r#"<a class="download" href="{}" download>Descargar</a>"#,
+        escape_html(href)
+    ))
+}
+
 /// HTML server-side del bloque (envuelve el render con las clases del bloque).
-///
-/// `_attrs` está reservado para futura integración con Block Bindings (episode_id resuelto vía binding).
 pub fn render_podcast_player_html(
-    _attrs: &PodcastPlayerAttributes,
+    attrs: &PodcastPlayerAttributes,
     episode: &PodcastEpisode,
 ) -> String {
-    match render_podcast_player(_attrs, episode) {
-        PodcastPlayerRender::Player {
-            enclosure_url,
-            duration,
-        } => {
-            let safe_enclosure_url = escape_html(&enclosure_url);
-            format!(
-                r#"<div class="wp-block-atareao-podcast-player"><audio controls src="{}"></audio><div class="duration">{}</div></div>"#,
-                safe_enclosure_url, duration
-            )
-        }
-        PodcastPlayerRender::Fallback => {
-            r#"<div class="wp-block-atareao-podcast-player"><div class="fallback">No audio available</div></div>"#
-                .to_string()
-        }
+    let PodcastPlayerRender::Player {
+        enclosure_url,
+        duration,
+    } = render_podcast_player(attrs, episode)
+    else {
+        return render_fallback_html(attrs.theme);
+    };
+
+    let autoplay = if attrs.auto_play { " autoplay" } else { "" };
+    let download = download_link(attrs, episode).unwrap_or_default();
+    format!(
+        r#"<div class="wp-block-atareao-podcast-player" data-theme="{}"><audio controls preload="metadata" src="{}"{autoplay}></audio><div class="duration">{duration}</div>{download}</div>"#,
+        attrs.theme.as_str(),
+        escape_html(&enclosure_url)
+    )
+}
+
+/// Id del post del episodio: `episodeId` → `postId` → ninguno (D2).
+fn episode_post_id(attrs: &PodcastPlayerAttributes) -> Option<u32> {
+    [attrs.episode_id, attrs.post_id]
+        .into_iter()
+        .find(|id| *id != 0)
+}
+
+/// Lee un meta no vacío del post.
+fn meta_value<C: AtareaoContext>(cx: &mut C, post_id: u32, key: &str) -> Option<String> {
+    cx.host_get_post_meta(i64::from(post_id), key)
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Construye el episodio desde los metas del CPT (`mp3-url`, `duration`,
+/// `_download_url`); `None` cuando ni `episodeId` ni `postId` apuntan a nada.
+pub fn episode_from_meta<C: AtareaoContext>(
+    cx: &mut C,
+    attrs: &PodcastPlayerAttributes,
+) -> Option<PodcastEpisode> {
+    let post_id = episode_post_id(attrs)?;
+    Some(PodcastEpisode {
+        id: post_id,
+        enclosure_url: meta_value(cx, post_id, AUDIO_META),
+        duration_seconds: meta_value(cx, post_id, DURATION_META)
+            .and_then(|raw| raw.trim().parse::<u32>().ok()),
+        download_url: meta_value(cx, post_id, DOWNLOAD_URL_META),
+    })
+}
+
+/// HTML del bloque a partir de sus atributos, resolviendo el episodio en el
+/// host. Sin episodio resoluble devuelve el fallback (sin panics).
+pub fn render_podcast_block_html<C: AtareaoContext>(
+    cx: &mut C,
+    attrs: &PodcastPlayerAttributes,
+) -> String {
+    match episode_from_meta(cx, attrs) {
+        Some(episode) => render_podcast_player_html(attrs, &episode),
+        None => render_fallback_html(attrs.theme),
     }
+}
+
+/// `u32` estricto, equivalente a `str::parse::<u32>()`: `"42abc"` y `-7` no
+/// pasan. Números JSON y cadenas numéricas (camino de Block Bindings) sí.
+fn parse_u32(value: Option<&Json>) -> Option<u32> {
+    match value? {
+        Json::Number(number) => number.as_u64().and_then(|raw| u32::try_from(raw).ok()),
+        Json::String(raw) => raw.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+/// Parsea los atributos del bloque con tolerancia a basura: los valores que no
+/// encajan conservan el default de `block.json`.
+pub fn parse_podcast_attributes(raw: &Json) -> PodcastPlayerAttributes {
+    let defaults = PodcastPlayerAttributes::default();
+    PodcastPlayerAttributes {
+        post_id: parse_u32(raw.get("postId")).unwrap_or(defaults.post_id),
+        episode_id: parse_u32(raw.get("episodeId")).unwrap_or(defaults.episode_id),
+        auto_play: raw
+            .get("autoPlay")
+            .and_then(Json::as_bool)
+            .unwrap_or(defaults.auto_play),
+        show_download: raw
+            .get("showDownload")
+            .and_then(Json::as_bool)
+            .unwrap_or(defaults.show_download),
+        theme: raw
+            .get("theme")
+            .and_then(Json::as_str)
+            .map_or(defaults.theme, PodcastTheme::parse),
+    }
+}
+
+/// Extrae `args[1]['attrs']` del filtro `render_block` como JSON plano.
+fn block_attrs_json(args: &[Value]) -> Json {
+    let Some(Value::Array(block)) = args.get(1) else {
+        return Json::Object(serde_json::Map::new());
+    };
+    let Some(Value::Array(attrs)) = block.get(&Key::from_bytes(b"attrs".to_vec())) else {
+        return Json::Object(serde_json::Map::new());
+    };
+    let mut map = serde_json::Map::new();
+    for name in ["postId", "episodeId", "autoPlay", "showDownload", "theme"] {
+        let Some(value) = attrs.get(&Key::from_bytes(name.as_bytes().to_vec())) else {
+            continue;
+        };
+        let json = match value {
+            Value::Int(int) => Json::from(*int),
+            Value::Float(float) => Json::from(*float),
+            Value::Bool(flag) => Json::Bool(*flag),
+            Value::String(bytes) => Json::String(String::from_utf8_lossy(bytes).into_owned()),
+            _ => continue,
+        };
+        map.insert(name.to_owned(), json);
+    }
+    Json::Object(map)
+}
+
+/// Registra el render dinámico del bloque:
+/// `add_filter("render_block_atareao/podcast-player", …)`.
+pub fn register_podcast_render_callback<C: AtareaoContext + 'static>(cx: &mut C) {
+    wprs_sdk::hooks::add_filter_dynamic(
+        cx,
+        "render_block_atareao/podcast-player",
+        10,
+        3,
+        |cx, args| {
+            let attrs = parse_podcast_attributes(&block_attrs_json(args));
+            Value::String(render_podcast_block_html(cx, &attrs).into_bytes())
+        },
+    );
 }
 
 #[cfg(test)]
@@ -603,6 +807,34 @@ mod tests {
         assert!(
             !html.contains(r#"class="download""#),
             "sin _download_url no hay enlace aunque showDownload=true: {html}"
+        );
+    }
+
+    /// Una `_download_url` no segura (`javascript:`) no emite enlace, pero el
+    /// `<audio>` del episodio sigue emitiéndose (no cae al fallback).
+    #[test]
+    fn render_block_html_hides_download_for_an_unsafe_download_url() {
+        let attrs = PodcastPlayerAttributes::default();
+        let mut episode = episode_with_download();
+        episode.download_url = Some("javascript:alert(1)".to_string());
+
+        let html = render_podcast_player_html(&attrs, &episode);
+
+        assert!(
+            !html.contains(r#"class="download""#),
+            "una URL de descarga no http(s) no emite enlace: {html}"
+        );
+        assert!(
+            !html.contains("javascript:"),
+            "no debe emitirse la URL original"
+        );
+        assert!(
+            html.contains("<audio"),
+            "el audio del episodio sigue emitiéndose: {html}"
+        );
+        assert!(
+            !html.contains("No audio available"),
+            "una descarga no segura no degrada el reproductor al fallback: {html}"
         );
     }
 

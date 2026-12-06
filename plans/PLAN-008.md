@@ -33,15 +33,15 @@ Entregar `atareao/podcast-player` (T3.1–T3.4) reutilizando el render existente
 
 ### PR único: `feature/atareao-podcast-player`
 
-- [ ] 1.1 RED unitarios `podcast_player.rs` (parseo, autoPlay, descarga, tema, escapado, `javascript:`, fallback, sin episodio).
-- [ ] 1.2 RED unitario `resolve_podcast_binding` con `key: "id"` y clave desconocida.
-- [ ] 1.3 RED `tests/podcast_assets.rs` (manifiesto, 3 handles, ficheros).
-- [ ] 1.4 RED `blocks/podcast-player/player.test.cjs` (helper del editor).
-- [ ] 1.5 CLI: solo fallan los nuevos.
-- [ ] 2.1 GREEN `rest_fields.rs` (`id`).
-- [ ] 2.2 GREEN `podcast_player.rs` (attrs + HTML + filtro + episodio desde meta).
-- [ ] 2.3 GREEN `block.json`.
-- [ ] 2.4 GREEN registro en `lib.rs` + tests de contrato actualizados.
+- [x] 1.1 RED unitarios `podcast_player.rs` (parseo, autoPlay, descarga, tema, escapado, `javascript:`, fallback, sin episodio).
+- [x] 1.2 RED unitario `resolve_podcast_binding` con `key: "id"` y clave desconocida.
+- [x] 1.3 RED `tests/podcast_assets.rs` (manifiesto, 3 handles, ficheros).
+- [x] 1.4 RED `blocks/podcast-player/player.test.cjs` (helper del editor).
+- [x] 1.5 CLI: solo fallan los nuevos.
+- [x] 2.1 GREEN `rest_fields.rs` (`id`).
+- [x] 2.2 GREEN `podcast_player.rs` (attrs + HTML + filtro + episodio desde meta).
+- [x] 2.3 GREEN `block.json`.
+- [x] 2.4 GREEN registro en `lib.rs` + tests de contrato actualizados.
 - [ ] 2.5 GREEN `index.js`, `editor.css`, `style.css`.
 - [ ] 3.1 fmt + clippy + node en verde.
 - [ ] 3.2 Auditoría `@rust-reviewer` + `@react-reviewer` y correcciones.
@@ -53,7 +53,7 @@ Entregar `atareao/podcast-player` (T3.1–T3.4) reutilizando el render existente
 ## 5. Verificación
 
 ```
-cargo test --workspace --all-features
+cargo test -p wprs-plugin-atareao-functionality --all-features
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 node --test wp-content/plugins/atareao-functionality/blocks/podcast-player/*.test.cjs

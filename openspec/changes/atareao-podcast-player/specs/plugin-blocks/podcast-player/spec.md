@@ -40,6 +40,7 @@ El callback `render_block_atareao/podcast-player` SHALL resolver el episodio y e
 Resolución del episodio, en orden: `episodeId` (soportando binding) → `postId` → ninguno (fallback). El episodio se construye desde los metas `mp3-url` (enclosure), `duration` (segundos) y `_download_url`.
 
 - Con URL válida (`http`/`https`): `<div class="wp-block-atareao-podcast-player" data-theme="{theme}">` con `<audio controls preload="metadata" src="{src}">` (más `autoplay` si `autoPlay`), `<div class="duration">{m:ss}</div>` y, si `showDownload` y existe `_download_url`, `<a class="download" href="{url}" download>Descargar</a>`.
+- El enlace de descarga SHALL emitirse solo con una `_download_url` `http`/`https`: una URL de otro esquema (`javascript:`, `data:`) omite el enlace y no degrada el reproductor.
 - Sin URL válida: `<div class="wp-block-atareao-podcast-player" data-theme="{theme}"><div class="fallback">No audio available</div></div>`.
 - `theme` fuera del enum o de tipo incorrecto → `auto`; `duration` inválida → `0:00`.
 
@@ -59,6 +60,12 @@ Resolución del episodio, en orden: `episodeId` (soportando binding) → `postId
 - **When** se renderiza
 - **Then** el HTML es el fallback `No audio available`
 - **And** no contiene `<audio>` ni la URL original
+
+#### Scenario: Descarga con URL no segura
+- **Given** un episodio con `mp3-url` válido y `_download_url = javascript:alert(1)`
+- **When** se renderiza con `showDownload=true`
+- **Then** el HTML no contiene el enlace de descarga ni la URL original
+- **And** el `<audio>` del episodio sigue emitiéndose (no cae al fallback)
 
 #### Scenario: Sin episodio resoluble
 - **Given** `episodeId = 0` y `postId = 0` en un contexto sin post actual
