@@ -61,10 +61,10 @@ Que un CPT o taxonomía registrado en runtime por un plugin tenga rutas REST ope
 - [ ] 5.2 GREEN `context=edit` sin enumerar patrones (`params.rs:1207-1253`).
 - [ ] 5.3 GREEN validators genéricos.
 - [ ] 5.4 GREEN `discovery::route_items` contra la tabla compuesta.
-- [ ] 6.1 REFACTOR helper único para rutas dinámicas de posts y taxonomías.
-- [ ] 6.2 REFACTOR documentar orden `install_content_types` → `compiled_routes` con `debug_assert!` y test de arranque.
-- [ ] 6.3 `docs/rest-dynamic-routes.md` (precedencia, colisiones, verificación con `curl`, decisiones y follow-ups).
-- [ ] 6.4 `cargo fmt --all --check` y `cargo clippy --workspace --all-features -- -D warnings`.
+- [x] 6.1 REFACTOR helper único para rutas dinámicas de posts y taxonomías.
+- [x] 6.2 REFACTOR documentar orden `install_content_types` → `compiled_routes` con `debug_assert!` y test de arranque.
+- [x] 6.3 `docs/rest-dynamic-routes.md` (precedencia, colisiones, verificación con `curl`, decisiones y follow-ups).
+- [x] 6.4 `cargo fmt --all --check` y `cargo clippy --workspace --all-features -- -D warnings`.
 - [ ] 7.1 `cargo test --workspace --all-features` 100 % verde sin editar tests existentes.
 - [ ] 7.2 Integración de arranque con el CPT `atareao/podcast` (colección, ítem, escrituras, 404, `_links`).
 - [ ] 7.3 Auditoría `@rust-reviewer` y correcciones.

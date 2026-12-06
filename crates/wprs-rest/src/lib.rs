@@ -667,13 +667,26 @@ struct CompiledRouteTable {
     exact_safe: std::collections::HashMap<Vec<u8>, Vec<usize>>,
 }
 
+/// The composed route table, compiled on first use.
+static COMPILED_ROUTES: std::sync::OnceLock<CompiledRouteTable> = std::sync::OnceLock::new();
+
+/// Whether the composed route table has already been compiled.
+///
+/// The table is lazy: [`compiled_routes`] builds it on the first request. Boot
+/// must install the content overlay (`install_content_types`) before that, so
+/// `wprs-runtime` asserts this is still `false` before installing.
+pub fn route_table_compiled() -> bool {
+    COMPILED_ROUTES.get().is_some()
+}
+
 fn compiled_routes() -> &'static CompiledRouteTable {
-    static TABLE: std::sync::OnceLock<CompiledRouteTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
+    COMPILED_ROUTES.get_or_init(|| {
         // The composed table (design D1/D2) is built here, in the same
         // `OnceLock` that compiles it, so it observes `install_content_types`
         // exactly once: after boot installed the plugin content and before any
-        // request is served (D8). Builtins keep their `ROUTES` order and the
+        // request is served (D8). `wprs_runtime::install_plugin_content`
+        // debug-asserts `!route_table_compiled()` for the same ordering
+        // invariant. Builtins keep their `ROUTES` order and the
         // dynamic routes follow in registration order; a colliding or invalid
         // `rest_base` is dropped by `routes::dynamic_entries` with a warning.
         let mut composed = routes::builtin_entries();
@@ -782,22 +795,40 @@ pub(crate) fn dynamic_route_pattern(origin: routes::RouteOrigin) -> Option<&'sta
         .map(|entry| entry.pattern)
 }
 
+/// The composed table's dynamic routes, split by origin and built once:
+/// post type routes first, then taxonomy routes, each in registration order.
+///
+/// One pass over the table feeds both accessors, so the filter never runs twice.
+fn dynamic_route_sets() -> (
+    &'static [&'static routes::RouteEntry],
+    &'static [&'static routes::RouteEntry],
+) {
+    static SETS: std::sync::OnceLock<(
+        Vec<&'static routes::RouteEntry>,
+        Vec<&'static routes::RouteEntry>,
+    )> = std::sync::OnceLock::new();
+    let (post_types, taxonomies) = SETS.get_or_init(|| {
+        let mut post_types = Vec::new();
+        let mut taxonomies = Vec::new();
+        for entry in compiled_routes().entries.iter().map(|entry| entry.entry) {
+            match entry.origin {
+                routes::RouteOrigin::Builtin => {}
+                routes::RouteOrigin::PostType(_) => post_types.push(entry),
+                routes::RouteOrigin::Taxonomy(_) => taxonomies.push(entry),
+            }
+        }
+        (post_types, taxonomies)
+    });
+    (post_types.as_slice(), taxonomies.as_slice())
+}
+
 /// The composed table's post type routes (collection and item), built once.
 ///
 /// PLAN-009 D4: the builtin handlers stay registered as they are; these are
 /// the extra routes the overlay contributes, and they resolve their type from
 /// the matched pattern instead of a compiled-in constant.
 pub(crate) fn dynamic_post_type_routes() -> &'static [&'static routes::RouteEntry] {
-    static ROUTES: std::sync::OnceLock<Vec<&'static routes::RouteEntry>> =
-        std::sync::OnceLock::new();
-    ROUTES.get_or_init(|| {
-        compiled_routes()
-            .entries
-            .iter()
-            .map(|entry| entry.entry)
-            .filter(|entry| matches!(entry.origin, routes::RouteOrigin::PostType(_)))
-            .collect()
-    })
+    dynamic_route_sets().0
 }
 
 /// The composed table's taxonomy routes (collection and item), built once.
@@ -805,16 +836,7 @@ pub(crate) fn dynamic_post_type_routes() -> &'static [&'static routes::RouteEntr
 /// PLAN-009 R7: like the post type routes above, the builtin registrations stay
 /// untouched and these resolve their taxonomy from the matched pattern.
 pub(crate) fn dynamic_taxonomy_routes() -> &'static [&'static routes::RouteEntry] {
-    static ROUTES: std::sync::OnceLock<Vec<&'static routes::RouteEntry>> =
-        std::sync::OnceLock::new();
-    ROUTES.get_or_init(|| {
-        compiled_routes()
-            .entries
-            .iter()
-            .map(|entry| entry.entry)
-            .filter(|entry| matches!(entry.origin, routes::RouteOrigin::Taxonomy(_)))
-            .collect()
-    })
+    dynamic_route_sets().1
 }
 
 /// The interned pattern of `route` when the composed table routes it.
