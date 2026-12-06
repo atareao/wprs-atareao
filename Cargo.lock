@@ -2903,7 +2903,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wprs"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "mimalloc",
  "tokio",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-admin"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
  "wprs-auth",
@@ -2936,7 +2936,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-admin-screens"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-auth"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "bcrypt",
@@ -2978,11 +2978,11 @@ dependencies = [
 
 [[package]]
 name = "wprs-block-defs"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "wprs-blocks"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
  "stacker",
@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-cache"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "brotli",
  "bytes",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-db"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "md-5 0.10.6",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-feeds"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3075,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-formatting"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-hooks"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "indexmap",
  "serde_json",
@@ -3099,11 +3099,11 @@ dependencies = [
 
 [[package]]
 name = "wprs-html"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "wprs-http-client"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3120,11 +3120,11 @@ dependencies = [
 
 [[package]]
 name = "wprs-i18n"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "wprs-mail"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -3143,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-media"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -3165,11 +3165,11 @@ dependencies = [
 
 [[package]]
 name = "wprs-mime"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "wprs-model"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-options"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "wprs-cache",
  "wprs-formatting",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-php"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "indexmap",
  "md-5 0.10.6",
@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-query"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3272,7 +3272,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-rest"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-runtime"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "brotli",
@@ -3353,7 +3353,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-scripts"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
  "wprs-formatting",
@@ -3365,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-sdk"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "wprs-auth",
  "wprs-cache",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-theme"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-theme-macros"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-theme-twentytwentyone"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
  "wprs-hooks",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "wprs-xmlrpc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
