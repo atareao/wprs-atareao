@@ -44,6 +44,7 @@
 pub mod admin_pages;
 pub mod context;
 pub mod cpts;
+pub mod crontab_helper;
 pub mod meta;
 pub mod meta_boxes;
 pub mod opengist;
@@ -101,6 +102,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         rest_fields::register(cx);
         admin_pages::register(cx);
         opengist::register_opengist_render_callback(cx);
+        crontab_helper::register_crontab_render_callback(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -108,14 +110,24 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
     }
 
     fn blocks(&self) -> Vec<BlockDef> {
-        vec![BlockDef {
-            name: "atareao/opengist",
-            json: include_str!("../blocks/opengist/block.json"),
-            dir: "blocks/opengist",
-            // The SDK overwrites this with `PluginMeta::slug` at aggregation.
-            plugin_slug: String::new(),
-            dynamic: true,
-        }]
+        vec![
+            BlockDef {
+                name: "atareao/opengist",
+                json: include_str!("../blocks/opengist/block.json"),
+                dir: "blocks/opengist",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
+            BlockDef {
+                name: "atareao/crontab-helper",
+                json: include_str!("../blocks/crontab-helper/block.json"),
+                dir: "blocks/crontab-helper",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
+        ]
     }
 
     fn assets(&self) -> Vec<Asset> {
@@ -163,6 +175,65 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 scope: AssetScope::Front,
                 for_block: Some("atareao/opengist"),
             }),
+            // `atareao/crontab-helper`: the vendor parsers run before the
+            // editor and the view script. No script declares `deps`: the
+            // classic-theme printer rejects scripts with dependencies
+            // (ThemeError::Unsupported -> 501), so the ordering below is the
+            // dependency, and the printer honours insertion order.
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-cronstrue",
+                src: "blocks/crontab-helper/vendor/cronstrue-i18n.min.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-cron",
+                src: "blocks/crontab-helper/cron.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-editor-script",
+                src: "blocks/crontab-helper/index.js",
+                deps: &[
+                    "wp-blocks",
+                    "wp-block-editor",
+                    "wp-components",
+                    "wp-i18n",
+                    "wp-element",
+                ],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-crontab-helper-editor-style",
+                src: "blocks/crontab-helper/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-crontab-helper-style",
+                src: "blocks/crontab-helper/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-view-script",
+                src: "blocks/crontab-helper/view.js",
+                // See above: cronstrue + cron come earlier in this very list,
+                // which is how the dependency is expressed.
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/crontab-helper"),
+            }),
         ]
     }
 }
@@ -174,6 +245,23 @@ mod tests {
     use std::sync::Arc;
     use wprs_sdk::model::post_defs::ContentDefsError;
     use wprs_sdk::{ExtensionContext, PluginError, PluginRegistry};
+
+    /// Returns the script or style handle of an [`Asset`].
+    fn asset_handle(asset: &Asset) -> &'static str {
+        match asset {
+            Asset::Script(script) => script.handle,
+            Asset::Style(style) => style.handle,
+        }
+    }
+
+    /// Selects the plugin assets whose handle starts with `prefix`, so tests
+    /// do not depend on the position of other blocks' assets.
+    fn assets_with_prefix<'a>(assets: &'a [Asset], prefix: &str) -> Vec<&'a Asset> {
+        assets
+            .iter()
+            .filter(|asset| asset_handle(asset).starts_with(prefix))
+            .collect()
+    }
 
     #[test]
     fn plugin_meta_matches_the_php_header() {
@@ -356,10 +444,18 @@ mod tests {
     }
 
     #[test]
+    fn block_definitions_match_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        assert_eq!(blocks.len(), 2, "el plugin declara exactamente dos bloques");
+        let names: Vec<&str> = blocks.iter().map(|def| def.name).collect();
+        assert_eq!(names, ["atareao/opengist", "atareao/crontab-helper"]);
+    }
+
+    #[test]
     fn opengist_block_definition_matches_contract() {
         let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
 
-        assert_eq!(blocks.len(), 1, "el plugin declara exactamente un bloque");
         let def = &blocks[0];
         assert_eq!(def.name, "atareao/opengist");
         assert_eq!(def.dir, "blocks/opengist");
@@ -375,16 +471,31 @@ mod tests {
     }
 
     #[test]
-    fn opengist_assets_match_contract() {
+    fn crontab_block_definition_matches_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        let def = blocks
+            .iter()
+            .find(|def| def.name == "atareao/crontab-helper")
+            .expect("el plugin debe declarar atareao/crontab-helper");
+        assert_eq!(def.dir, "blocks/crontab-helper");
+        assert!(
+            def.dynamic,
+            "atareao/crontab-helper se renderiza en el servidor"
+        );
+        assert_eq!(def.plugin_slug, "");
+        assert_eq!(
+            def.json,
+            include_str!("../blocks/crontab-helper/block.json"),
+            "block.json debe embeberse con include_str! sin transformar"
+        );
+    }
+
+    #[test]
+    fn assets_match_contract() {
         let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
 
-        let handles: Vec<&str> = assets
-            .iter()
-            .map(|asset| match asset {
-                Asset::Script(script) => script.handle,
-                Asset::Style(style) => style.handle,
-            })
-            .collect();
+        let handles: Vec<&str> = assets.iter().map(asset_handle).collect();
         assert_eq!(
             handles,
             [
@@ -392,10 +503,21 @@ mod tests {
                 "atareao-opengist-style",
                 "atareao-opengist-highlight",
                 "atareao-opengist-view-script",
+                "atareao-crontab-helper-cronstrue",
+                "atareao-crontab-helper-cron",
+                "atareao-crontab-helper-editor-script",
+                "atareao-crontab-helper-editor-style",
+                "atareao-crontab-helper-style",
+                "atareao-crontab-helper-view-script",
             ]
         );
+    }
 
-        let expected = vec![
+    #[test]
+    fn opengist_assets_match_contract() {
+        let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
+
+        let expected = [
             Asset::Script(ScriptAsset {
                 handle: "atareao-opengist-editor-script",
                 src: "blocks/opengist/index.js",
@@ -436,6 +558,72 @@ mod tests {
             }),
         ];
 
-        assert_eq!(assets, expected);
+        let filtered = assets_with_prefix(&assets, "atareao-opengist-");
+        assert_eq!(filtered, expected.iter().collect::<Vec<_>>());
+    }
+
+    /// The six crontab assets keep the dependency order (vendor parser, cron
+    /// helper, editor, styles, view) and the expected scopes.
+    #[test]
+    fn crontab_assets_have_expected_scopes() {
+        let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
+
+        let expected = [
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-cronstrue",
+                src: "blocks/crontab-helper/vendor/cronstrue-i18n.min.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-cron",
+                src: "blocks/crontab-helper/cron.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-editor-script",
+                src: "blocks/crontab-helper/index.js",
+                deps: &[
+                    "wp-blocks",
+                    "wp-block-editor",
+                    "wp-components",
+                    "wp-i18n",
+                    "wp-element",
+                ],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-crontab-helper-editor-style",
+                src: "blocks/crontab-helper/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-crontab-helper-style",
+                src: "blocks/crontab-helper/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-crontab-helper-view-script",
+                src: "blocks/crontab-helper/view.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/crontab-helper"),
+            }),
+        ];
+
+        let filtered = assets_with_prefix(&assets, "atareao-crontab-helper-");
+        assert_eq!(filtered, expected.iter().collect::<Vec<_>>());
     }
 }

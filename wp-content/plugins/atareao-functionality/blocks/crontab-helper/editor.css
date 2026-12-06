@@ -1,0 +1,78 @@
+/**
+ * Bloque Crontab Helper — estilos del editor.
+ *
+ * Prefijo `.atareao-crontab-helper-*`. Acompaña a `style.css` (que se carga
+ * también en el editor como `style`), pero no la sustituye.
+ */
+
+/* Contenedor del editor: superficie suave sobre el lienzo. */
+.atareao-crontab-helper-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 8px;
+    background: #fff;
+}
+
+/* Estado de error de la expresión. */
+.atareao-crontab-helper-editor--error {
+    border-color: #cc1818;
+    box-shadow: 0 0 0 1px rgba(204, 24, 24, 0.25);
+}
+
+/* La expresión, en monoespaciada. */
+.atareao-crontab-helper-expression,
+.atareao-crontab-helper-expression-input input {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.atareao-crontab-helper-expression {
+    display: inline-block;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.06);
+    font-size: 0.95rem;
+}
+
+/* Vista previa del editor. */
+.atareao-crontab-helper-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.atareao-crontab-helper-preview .atareao-crontab-helper-description {
+    margin: 0;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.atareao-crontab-helper-preview .atareao-crontab-helper-next-runs {
+    margin: 0;
+    padding-left: 1.4rem;
+}
+
+.atareao-crontab-helper-preview .atareao-crontab-helper-next-run {
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
+}
+
+.atareao-crontab-helper-next-runs-empty {
+    color: #757575;
+    list-style: none;
+    margin-left: -1.4rem;
+    font-style: italic;
+}
+
+/* Aviso de error: pegado al campo, sin flotar. */
+.atareao-crontab-helper-notice.components-notice {
+    margin: 0;
+}
+
+.atareao-crontab-helper-editor-hint {
+    margin: 0;
+    color: #757575;
+    font-size: 0.8rem;
+}

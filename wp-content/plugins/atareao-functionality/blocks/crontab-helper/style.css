@@ -1,0 +1,104 @@
+/**
+ * Bloque Crontab Helper — estilos (front + editor).
+ *
+ * Port de las clases `.atareao-crontab-helper*` del markup SSR. Tokens CSS
+ * propios con fallback al tema: no hay colores ni espaciados hardcodeados fuera
+ * de los valores por defecto de las variables.
+ */
+
+.atareao-crontab-helper {
+    --cth-bg: var(--wp--preset--color--base, #ffffff);
+    --cth-text: var(--wp--preset--color--contrast, #1e1e1e);
+    --cth-muted: var(--wp--preset--color--contrast-2, #757575);
+    --cth-border: var(--wp--preset--color--contrast-3, rgba(0, 0, 0, 0.15));
+    --cth-surface: var(--wp--preset--color--base-2, rgba(0, 0, 0, 0.04));
+    --cth-radius: 8px;
+    --cth-gap: 0.75rem;
+    --cth-padding: clamp(0.75rem, 2vw, 1.25rem);
+
+    display: flex;
+    flex-direction: column;
+    gap: var(--cth-gap);
+    padding: var(--cth-padding);
+    border: 1px solid var(--cth-border);
+    border-radius: var(--cth-radius);
+    background: var(--cth-bg);
+    color: var(--cth-text);
+    line-height: 1.5;
+}
+
+/* La expresión cron, monoespaciada y seleccionable. */
+.atareao-crontab-helper-expression {
+    align-self: flex-start;
+    margin: 0;
+    padding: 0.2em 0.5em;
+    border-radius: 4px;
+    background: var(--cth-surface);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.95em;
+    color: var(--cth-text);
+    overflow-wrap: anywhere;
+}
+
+/* Descripción natural (rellenada por `view.js`). */
+.atareao-crontab-helper-description {
+    margin: 0;
+    color: var(--cth-text);
+    font-weight: 600;
+}
+
+.atareao-crontab-helper-description:empty {
+    display: none;
+}
+
+/* Próximas ejecuciones. */
+.atareao-crontab-helper-next-runs {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0;
+    padding-left: 1.4rem;
+    color: var(--cth-muted);
+    font-size: 0.9375em;
+    font-variant-numeric: tabular-nums;
+}
+
+.atareao-crontab-helper-next-runs:empty {
+    display: none;
+}
+
+.atareao-crontab-helper-next-run {
+    line-height: 1.6;
+}
+
+.atareao-crontab-helper-next-runs-empty {
+    list-style: none;
+    margin-left: -1.4rem;
+    font-style: italic;
+}
+
+/* Sin JS (o mientras carga): la lista vacía no deja hueco. */
+
+/* Pantallas estrechas: menos padding, lista en una columna. */
+@media (max-width: 480px) {
+    .atareao-crontab-helper {
+        --cth-padding: 0.75rem;
+        --cth-gap: 0.5rem;
+    }
+
+    .atareao-crontab-helper-expression {
+        font-size: 0.9em;
+    }
+}
+
+/* Impresión: sin adornos, fechas completas. */
+@media print {
+    .atareao-crontab-helper {
+        border-color: #000;
+        background: transparent;
+        color: #000;
+    }
+
+    .atareao-crontab-helper-next-run {
+        break-inside: avoid;
+    }
+}

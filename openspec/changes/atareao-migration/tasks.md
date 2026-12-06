@@ -131,9 +131,9 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [x] **T3.7** Test: gistId + filename → renders code block
 
 ### 3.3 Crontab Helper Block
-- [ ] **T3.8** `blocks/crontab-helper/block.json` + `index.js` (cronstrue) + `editor.css` + `style.css`
-- [ ] **T3.9** Client-side next-runs calculation
-- [ ] **T3.10** Test: valid expr → preview next 5 runs; invalid → error
+- [x] **T3.8** `blocks/crontab-helper/block.json` + `index.js` (cronstrue) + `editor.css` + `style.css`
+- [x] **T3.9** Client-side next-runs calculation
+- [x] **T3.10** Test: valid expr → preview next 5 runs; invalid → error
 
 ### 3.4 Timestamp Helper Block
 - [ ] **T3.11** `blocks/timestamp-helper/block.json` + `index.js` + `style.css`
