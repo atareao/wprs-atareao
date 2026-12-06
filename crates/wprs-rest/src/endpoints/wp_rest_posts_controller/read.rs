@@ -57,6 +57,9 @@ pub(crate) struct PostType {
     pub excerpt: bool,
     /// post_type_supports( 'custom-fields' ): the meta field.
     pub custom_fields: bool,
+    /// post_type_supports( 'page-attributes' ): the `menu_order` collection
+    /// parameter and the `menu_order` `orderby` choice.
+    pub page_attributes: bool,
     /// is_post_type_viewable(): class_list and the permalink fields.
     pub viewable: bool,
     /// WP_REST_Blocks_Controller: raw-only title/content and
@@ -89,6 +92,7 @@ pub(crate) const POST: PostType = PostType {
     comments: true,
     excerpt: true,
     custom_fields: true,
+    page_attributes: false,
     viewable: true,
     synced_pattern: false,
 };
@@ -104,6 +108,7 @@ pub(crate) const PAGE: PostType = PostType {
     comments: true,
     excerpt: true,
     custom_fields: true,
+    page_attributes: true,
     viewable: true,
     synced_pattern: false,
 };
@@ -120,6 +125,7 @@ pub(crate) const WP_BLOCK: PostType = PostType {
     comments: false,
     excerpt: true,
     custom_fields: true,
+    page_attributes: false,
     viewable: false,
     synced_pattern: true,
 };
@@ -142,6 +148,7 @@ pub(crate) const fn site_type(
         comments: false,
         excerpt: true,
         custom_fields: true,
+        page_attributes: false,
         viewable: false,
         synced_pattern: false,
     }
@@ -174,6 +181,7 @@ pub(crate) const WP_NAVIGATION: PostType = PostType {
     comments: false,
     excerpt: false,
     custom_fields: false,
+    page_attributes: false,
     viewable: false,
     synced_pattern: false,
 };
@@ -201,6 +209,7 @@ pub(crate) const ATTACHMENT: PostType = PostType {
     comments: true,
     excerpt: true,
     custom_fields: true,
+    page_attributes: false,
     viewable: true,
     synced_pattern: false,
 };
@@ -263,8 +272,13 @@ fn dynamic_post_type(args: &crate::type_objects::PostTypeArgs) -> &'static PostT
     let taxonomies: Vec<(&'static str, &'static str)> = crate::type_objects::all_taxonomy_args()
         .filter(|taxonomy| taxonomy.types.contains(&args.name))
         .map(|taxonomy| {
-            let route = format!("/wp/v2/{}", taxonomy.rest_base);
-            (taxonomy.name, crate::route_pattern(&route).unwrap_or(""))
+            let route = if crate::type_objects::is_dynamic_taxonomy(taxonomy.name) {
+                crate::dynamic_route_pattern(crate::routes::RouteOrigin::Taxonomy(taxonomy.name))
+            } else {
+                let pattern = format!("/wp/v2/{}", taxonomy.rest_base);
+                crate::route_pattern(&pattern)
+            };
+            (taxonomy.name, route.unwrap_or(""))
         })
         .collect();
     Box::leak(Box::new(PostType {
@@ -279,6 +293,7 @@ fn dynamic_post_type(args: &crate::type_objects::PostTypeArgs) -> &'static PostT
         comments: supports(args, "comments"),
         excerpt: supports(args, "excerpt"),
         custom_fields: supports(args, "custom-fields"),
+        page_attributes: supports(args, "page-attributes"),
         viewable: args.publicly_queryable.unwrap_or(args.public),
         synced_pattern: false,
     }))
@@ -404,11 +419,13 @@ fn check_read_permission_depth<C: RestContext>(
     if depth > 64 {
         return unsupported("cyclic inherited post parents (a PHP fatal error)");
     }
-    // check_is_post_type_allowed: the post's type must be in REST.
+    // check_is_post_type_allowed: the post's type must be in REST. A plugin
+    // post type installed with `show_in_rest` is in REST too (PLAN-009 D5).
     let post_type = field(post, "post_type");
     if !crate::users::REST_POST_TYPES
         .iter()
         .any(|t| t.as_bytes() == post_type.as_slice())
+        && !std::str::from_utf8(&post_type).is_ok_and(crate::type_objects::is_dynamic_post_type)
     {
         return Ok(false);
     }
@@ -1234,7 +1251,19 @@ pub(crate) fn available_actions<C: RestContext>(
             "wp_pattern_category" => (b"manage_categories", b"edit_posts"),
             // Every nav_menu term capability is edit_theme_options.
             "nav_menu" => (b"edit_theme_options", b"edit_theme_options"),
-            _ => return unsupported("action links for other taxonomies"),
+            // A plugin taxonomy registers its own terms capabilities.
+            other => {
+                let args = crate::type_objects::taxonomy_args(other)
+                    .ok_or_else(|| RestError::Unsupported(format!("capabilities of {other}")))?;
+                let caps = crate::type_objects::taxonomy_caps(args);
+                let cap = |name: &str| {
+                    caps.iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| value.as_bytes())
+                        .ok_or_else(|| RestError::Unsupported(format!("{name} of {other}")))
+                };
+                (cap("edit_terms")?, cap("assign_terms")?)
+            }
         };
         let create = if *taxonomy == "category" {
             edit_terms

@@ -54,6 +54,9 @@ impl Plugin<Ctx> for ContentPlugin {
         let mut podcast = PostTypeDef::new("podcast").expect("podcast is a valid key");
         podcast.label = "Podcasts".to_owned();
         podcast.rest_base = Some("podcast".to_owned());
+        // The real `tutorial` CPT opts into mapped meta caps, which is what
+        // makes `edit_others_podcasts` gate reading another author's draft.
+        podcast.map_meta_cap = true;
 
         let mut journal = PostTypeDef::new("journal").expect("journal is a valid key");
         journal.rest_base = Some("posts".to_owned());
@@ -251,7 +254,6 @@ fn dynamic_rest_routes_serve_plugin_content() {
             if text_field(item, "status")? != "publish" {
                 return Err(format!("unexpected status in {item}"));
             }
-            text_field(item, "title")?;
             item.get("title")
                 .and_then(|title| title.get("rendered"))
                 .and_then(Value::as_str)

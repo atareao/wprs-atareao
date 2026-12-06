@@ -1209,6 +1209,12 @@ pub(crate) fn is_dynamic_post_type(name: &str) -> bool {
     overlay().is_some_and(|extra| extra.post_types.iter().any(|t| t.name == name))
 }
 
+/// Whether `name` was installed from a plugin definition rather than being one
+/// of the compiled-in core taxonomies.
+pub(crate) fn is_dynamic_taxonomy(name: &str) -> bool {
+    overlay().is_some_and(|extra| extra.taxonomies.iter().any(|t| t.name == name))
+}
+
 /// The plugin-contributed registrations installed once at boot.
 struct ExtraTypes {
     /// REST-visible post type registration args, in plugin order.
@@ -1720,14 +1726,14 @@ mod tests {
         );
         assert!(taxonomy_args("tema").is_some());
 
-        // 4. The discovery overlay lists the type but announces no item route:
-        //    the plugin collection routes are a documented follow-up.
+        // 4. The discovery overlay lists the type and announces the collection
+        //    route the composed table really carries (PLAN-009 D6).
         let ty = crate::discovery::types()
             .find(|t| t.name == "tutorial")
             .unwrap();
         assert_eq!(ty.rest_base, "tutorials");
         assert_eq!(ty.items_route, "");
-        assert!(crate::discovery::route_items(ty).is_empty());
+        assert_eq!(crate::discovery::route_items(ty), "/wp/v2/tutorials");
         assert_eq!(ty.taxonomies, ["tema"]);
 
         // 5. show_in_rest = false installs nothing.

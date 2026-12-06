@@ -1200,11 +1200,63 @@ pub(crate) fn delete<C: RestContext>(
     Ok(Ok(response))
 }
 
+/// The term a dynamic route writes, resolved from the matched pattern (R7).
+fn dynamic_create<C: RestContext + 'static>(ctx: &mut C, c: &crate::handlers::Call<'_>) -> Outcome {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    create(ctx, tax, c.args)
+}
+
+fn dynamic_update<C: RestContext + 'static>(ctx: &mut C, c: &crate::handlers::Call<'_>) -> Outcome {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    update(ctx, tax, c.matched, c.args)
+}
+
+fn dynamic_delete<C: RestContext + 'static>(ctx: &mut C, c: &crate::handlers::Call<'_>) -> Outcome {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    delete(ctx, tax, c.matched, c.args)
+}
+
+fn dynamic_create_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    create_permission(ctx, tax)
+}
+
+fn dynamic_update_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    write_permission(ctx, tax, c.matched, false)
+}
+
+fn dynamic_delete_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(tax) = crate::terms::taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    write_permission(ctx, tax, c.matched, true)
+}
+
 /// This module's REST handlers (see `crate::handlers`).
 pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handler<C>> {
     use crate::handlers::{CREATABLE, DELETABLE, EDITABLE, Handler};
     use crate::terms;
-    vec![
+    let mut handlers = vec![
         Handler::new("/wp/v2/categories", CREATABLE, |ctx, c| {
             create(ctx, &terms::CATEGORY, c.args)
         }),
@@ -1243,7 +1295,18 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
         Handler::new(r"/wp/v2/menus/(?P<id>[\d]+)", EDITABLE, |ctx, c| {
             update_menu(ctx, c.matched, c.args)
         }),
-    ]
+    ];
+    // The overlay's taxonomies accept the same writes as the builtin terms
+    // controllers; the builtin registrations above are untouched (R7).
+    for route in crate::dynamic_taxonomy_routes() {
+        if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            handlers.push(Handler::new(route.pattern, EDITABLE, dynamic_update::<C>));
+            handlers.push(Handler::new(route.pattern, DELETABLE, dynamic_delete::<C>));
+        } else {
+            handlers.push(Handler::new(route.pattern, CREATABLE, dynamic_create::<C>));
+        }
+    }
+    handlers
 }
 
 /// The argument check of each endpoint: `name` is required on create.
@@ -1272,19 +1335,25 @@ pub(crate) fn validators<C: RestContext>() -> Vec<crate::handlers::Validator<C>>
         }
         validate_menu_params(ctx, v.args)
     }
-    vec![
+    let mut validators = vec![
         Validator::new("/wp/v2/categories", CREATABLE, check),
         Validator::new("/wp/v2/tags", CREATABLE, check),
         Validator::new("/wp/v2/menus", CREATABLE, menu_check),
         Validator::new(r"/wp/v2/menus/(?P<id>[\d]+)", EDITABLE, menu_check),
-    ]
+    ];
+    for route in crate::dynamic_taxonomy_routes() {
+        if !route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            validators.push(Validator::new(route.pattern, CREATABLE, check));
+        }
+    }
+    validators
 }
 
 /// The permission_callback of each endpoint.
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{CREATABLE, DELETABLE, EDITABLE, Permission};
     use crate::terms;
-    vec![
+    let mut permissions = vec![
         Permission::new("/wp/v2/categories", CREATABLE, |ctx, _| {
             create_permission(ctx, &terms::CATEGORY)
         }),
@@ -1325,7 +1394,28 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
             DELETABLE,
             |ctx, c| write_permission(ctx, &terms::WP_PATTERN_CATEGORY, c.matched, true),
         ),
-    ]
+    ];
+    for route in crate::dynamic_taxonomy_routes() {
+        if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            permissions.push(Permission::new(
+                route.pattern,
+                EDITABLE,
+                dynamic_update_permission::<C>,
+            ));
+            permissions.push(Permission::new(
+                route.pattern,
+                DELETABLE,
+                dynamic_delete_permission::<C>,
+            ));
+        } else {
+            permissions.push(Permission::new(
+                route.pattern,
+                CREATABLE,
+                dynamic_create_permission::<C>,
+            ));
+        }
+    }
+    permissions
 }
 
 /// WP_REST_Menus_Controller::delete_item: wp_delete_nav_menu() deletes the

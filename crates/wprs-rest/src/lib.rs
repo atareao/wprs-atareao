@@ -756,6 +756,32 @@ fn compiled_routes() -> &'static CompiledRouteTable {
     })
 }
 
+/// The origin of `route` in the composed table, `None` for a builtin pattern
+/// or a route the table does not carry.
+pub(crate) fn dynamic_route_origin(route: &str) -> Option<routes::RouteOrigin> {
+    compiled_routes()
+        .entries
+        .iter()
+        .map(|entry| entry.entry)
+        .find(|entry| entry.pattern == route)
+        .and_then(|entry| match entry.origin {
+            routes::RouteOrigin::Builtin => None,
+            origin => Some(origin),
+        })
+}
+
+/// The interned collection pattern a dynamic type or taxonomy owns, when the
+/// composed table still routes it: a colliding `rest_base` or an invalid one
+/// leaves the origin without a route (PLAN-009 D6).
+pub(crate) fn dynamic_route_pattern(origin: routes::RouteOrigin) -> Option<&'static str> {
+    compiled_routes()
+        .entries
+        .iter()
+        .map(|entry| entry.entry)
+        .find(|entry| entry.origin == origin && !entry.pattern.ends_with(crate::posts::ITEM_SUFFIX))
+        .map(|entry| entry.pattern)
+}
+
 /// The composed table's post type routes (collection and item), built once.
 ///
 /// PLAN-009 D4: the builtin handlers stay registered as they are; these are
@@ -770,6 +796,23 @@ pub(crate) fn dynamic_post_type_routes() -> &'static [&'static routes::RouteEntr
             .iter()
             .map(|entry| entry.entry)
             .filter(|entry| matches!(entry.origin, routes::RouteOrigin::PostType(_)))
+            .collect()
+    })
+}
+
+/// The composed table's taxonomy routes (collection and item), built once.
+///
+/// PLAN-009 R7: like the post type routes above, the builtin registrations stay
+/// untouched and these resolve their taxonomy from the matched pattern.
+pub(crate) fn dynamic_taxonomy_routes() -> &'static [&'static routes::RouteEntry] {
+    static ROUTES: std::sync::OnceLock<Vec<&'static routes::RouteEntry>> =
+        std::sync::OnceLock::new();
+    ROUTES.get_or_init(|| {
+        compiled_routes()
+            .entries
+            .iter()
+            .map(|entry| entry.entry)
+            .filter(|entry| matches!(entry.origin, routes::RouteOrigin::Taxonomy(_)))
             .collect()
     })
 }

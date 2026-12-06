@@ -436,6 +436,25 @@ fn leak_route(pattern: String) -> &'static str {
     Box::leak(pattern.into_boxed_str())
 }
 
+/// Interns a process-lifetime string once: the dynamic REST parameter names
+/// (`<rest_base>`, `<rest_base>_exclude`, ...) are built per validation and
+/// must not leak a copy per request.
+pub(crate) fn intern(value: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut interned = INTERNED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = interned.get(value) {
+        return existing;
+    }
+    let leaked = Box::leak(value.to_owned().into_boxed_str());
+    interned.insert(leaked);
+    leaked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
