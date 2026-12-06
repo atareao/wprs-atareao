@@ -25,12 +25,12 @@ pub use wprs_theme as theme;
 pub use extensions::{
     AdminPageHandler, AdminPageMeta, AdminPageRegistration, AdminPageRequest, AdminPageResponse,
     BlockBindingSource, BlockBindingValueFn, DiscoveredExtension, ExtensionContext,
-    ExtensionRegistry, HostAttachmentInfo, HostPostQuery, HostPostSummary, MetaBoxPost,
-    MetaBoxRegistration, MetaBoxRenderFn, MetaBoxSaveFn, PluginHost, RestPostFieldGetFn,
-    RestPostFieldRegistration, RestPostFieldUpdateFn, SecurityFailureOutcome, SecurityGate,
-    SecurityPolicy, SharedStateMap, ShortcodeCallback, ShortcodeRegistration, register_admin_page,
-    register_block_bindings_source, register_meta_box, register_rest_post_field,
-    register_shortcode, set_security_gate, set_security_policy,
+    ExtensionRegistry, HostAttachmentInfo, HostPostQuery, HostPostSummary, HostRequest,
+    HostResponse, MetaBoxPost, MetaBoxRegistration, MetaBoxRenderFn, MetaBoxSaveFn, PluginHost,
+    RestPostFieldGetFn, RestPostFieldRegistration, RestPostFieldUpdateFn, SecurityFailureOutcome,
+    SecurityGate, SecurityPolicy, SharedStateMap, ShortcodeCallback, ShortcodeRegistration,
+    register_admin_page, register_block_bindings_source, register_meta_box,
+    register_rest_post_field, register_shortcode, set_security_gate, set_security_policy,
 };
 pub use plugin::{
     BlockDef, Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible,
@@ -412,6 +412,22 @@ mod tests {
         cx.host_redirect("/tutorial/linux-basico/3/", 301);
         assert!(cx.host_query_posts(&query).is_empty());
         assert!(cx.host_post_summary(1).is_none());
+    }
+
+    /// A mock host that does not override the request/response methods keeps
+    /// compiling and behaves inertly: an empty request and a dropped response.
+    #[test]
+    fn plugin_host_request_and_response_defaults_are_inert() {
+        let mut cx = TestCtx::default();
+        let request = cx.host_request();
+        assert_eq!(request.method, "");
+        assert!(request.query.is_empty());
+        assert!(request.post.is_empty());
+        assert!(!request.is_post());
+        cx.host_set_response(crate::extensions::HostResponse::Html {
+            status: 200,
+            body: "ignored".into(),
+        });
     }
 
     /// `HostPostSummary` carries the raw `post_name` separately from `url`, so

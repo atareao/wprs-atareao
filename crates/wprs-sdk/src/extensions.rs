@@ -72,6 +72,49 @@ impl AdminPageRequest {
     }
 }
 
+/// Petición HTTP actual expuesta a los plugins (método, query y cuerpo
+/// form-encoded). Es una vista de solo lectura; no incluye cabeceras ni el
+/// cuerpo crudo.
+#[derive(Debug, Clone, Default)]
+pub struct HostRequest {
+    pub method: String,
+    pub query: PhpArray,
+    pub post: PhpArray,
+}
+
+impl HostRequest {
+    /// `$_POST[name]` como UTF-8. Valores no escalares o ausentes → `None`.
+    pub fn post_param(&self, name: &str) -> Option<String> {
+        php_array_str(&self.post, name)
+    }
+
+    /// `$_REQUEST[name]` con orden "GP": POST primero, query como fallback.
+    pub fn param(&self, name: &str) -> Option<String> {
+        self.post_param(name)
+            .or_else(|| php_array_str(&self.query, name))
+    }
+
+    /// `true` si `method` es `"POST"` (comparación case-insensitive).
+    pub fn is_post(&self) -> bool {
+        self.method.eq_ignore_ascii_case("POST")
+    }
+}
+
+/// Respuesta que un plugin encola para terminar la petición actual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostResponse {
+    /// HTML con `Content-Type: text/html; charset={blog_charset}`.
+    Html { status: u16, body: String },
+    /// Cuerpo binario con `Content-Type` explícito (p. ej. `application/json`).
+    Bytes {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    /// Redirección 3xx con cabecera `Location`.
+    Redirect { status: u16, location: String },
+}
+
 /// Response returned by a plugin admin page handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminPageResponse {
@@ -497,6 +540,17 @@ pub trait PluginHost:
     /// An empty `url` or an out-of-range `status` is a no-op. If a redirect is
     /// already pending, the first call wins.
     fn host_redirect(&mut self, _url: &str, _status: u16) {}
+    /// Petición HTTP actual. Default: vacía y sin método (`method: ""`, sin
+    /// query ni post), para que los contextos de test y mocks existentes
+    /// compilen sin cambios.
+    fn host_request(&mut self) -> HostRequest {
+        HostRequest::default()
+    }
+    /// Encola `response` como respuesta final de la petición actual.
+    ///
+    /// La primera llamada válida gana; las siguientes se ignoran. No termina la
+    /// ejecución por sí misma: el despachador de `admin_post` consume la cola.
+    fn host_set_response(&mut self, _response: HostResponse) {}
     /// Published posts matching the filter, each with its permalink.
     fn host_query_posts(&mut self, _query: &HostPostQuery) -> Vec<HostPostSummary> {
         Vec::new()
@@ -825,6 +879,64 @@ mod tests {
         fn on_register_shortcode(&mut self, tag: &str) {
             self.shortcode_tags.push(tag.to_owned());
         }
+    }
+
+    #[test]
+    fn host_request_reads_post_then_query() {
+        let mut post = PhpArray::new();
+        post.insert(
+            Key::from_bytes(b"name".to_vec()),
+            Value::String(b"Ana".to_vec()),
+        );
+        let mut query = PhpArray::new();
+        query.insert(
+            Key::from_bytes(b"email".to_vec()),
+            Value::String(b"ana@example.com".to_vec()),
+        );
+        // `$_REQUEST` uses request_order "GP": a POST value wins over a query
+        // value with the same name.
+        query.insert(
+            Key::from_bytes(b"name".to_vec()),
+            Value::String(b"Query".to_vec()),
+        );
+        let request = HostRequest {
+            method: "POST".into(),
+            query,
+            post,
+        };
+
+        assert!(request.is_post());
+        assert_eq!(request.post_param("name"), Some("Ana".into()));
+        assert_eq!(request.param("name"), Some("Ana".into()));
+        assert_eq!(request.param("email"), Some("ana@example.com".into()));
+        assert_eq!(request.post_param("email"), None);
+        assert_eq!(request.post_param("absent"), None);
+        assert_eq!(request.param("absent"), None);
+    }
+
+    #[test]
+    fn host_request_is_post_ignores_method_case() {
+        let request = HostRequest {
+            method: "post".into(),
+            ..Default::default()
+        };
+        assert!(request.is_post());
+        assert!(!HostRequest::default().is_post());
+    }
+
+    #[test]
+    fn host_request_post_param_skips_non_scalar_values() {
+        let mut post = PhpArray::new();
+        post.insert(
+            Key::from_bytes(b"list".to_vec()),
+            Value::Array(PhpArray::new()),
+        );
+        let request = HostRequest {
+            method: "POST".into(),
+            post,
+            ..Default::default()
+        };
+        assert_eq!(request.post_param("list"), None);
     }
 
     #[test]

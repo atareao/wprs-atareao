@@ -6,6 +6,7 @@ use super::routes::Screen;
 use super::{Result, require_unhooked, unsupported};
 use crate::Ctx;
 use wprs_feeds::Response;
+use wprs_hooks::HookContext;
 use wprs_php::{Key, Value};
 
 /// moderation.php: wp-load.php, then the redirect to the moderation queue.
@@ -349,7 +350,20 @@ pub(crate) fn admin_post(ctx: &mut Ctx, query: &str) -> Result<Response> {
         (true, true) => "admin_post".to_string(),
         (true, false) => format!("admin_post_{}", lossy(&action)),
     };
-    require_unhooked(ctx, &hook)?;
+    ctx.set_pending_request(wprs_sdk::HostRequest {
+        method: ctx.method.clone(),
+        query: get,
+        post,
+    });
+    // admin_post[_nopriv][_<action>] is dispatched instead of guarded: a plugin
+    // handler answers through `host_set_response`. Without callbacks the
+    // fallbacks below keep the current behaviour.
+    if ctx.hooks().has(&hook, None, None).to_bool() {
+        wprs_sdk::hooks::do_action_dynamic(ctx, &hook, &[]);
+    }
+    if let Some(response) = ctx.take_host_response() {
+        return materialize(ctx, response, origin_headers);
+    }
     let charset = lossy(&page::option_bytes(ctx, "blog_charset")?);
     if empty {
         let mut headers = origin_headers;
@@ -381,6 +395,50 @@ pub(crate) fn admin_post(ctx: &mut Ctx, query: &str) -> Result<Response> {
         response.headers = headers;
     }
     Ok(response)
+}
+
+/// Materialize a plugin-queued `HostResponse` as the entry point's answer,
+/// prepending the CORS origin headers `send_origin_headers()` produced.
+fn materialize(
+    ctx: &mut Ctx,
+    response: wprs_sdk::HostResponse,
+    origin_headers: Vec<(String, String)>,
+) -> Result<Response> {
+    let mut headers = origin_headers;
+    match response {
+        wprs_sdk::HostResponse::Html { status, body } => {
+            let charset = lossy(&page::option_bytes(ctx, "blog_charset")?);
+            headers.push((
+                "Content-Type".into(),
+                format!("text/html; charset={charset}"),
+            ));
+            Ok(Response {
+                status,
+                headers,
+                body: body.into_bytes(),
+            })
+        }
+        wprs_sdk::HostResponse::Bytes {
+            status,
+            content_type,
+            body,
+        } => {
+            headers.push(("Content-Type".into(), content_type));
+            Ok(Response {
+                status,
+                headers,
+                body,
+            })
+        }
+        wprs_sdk::HostResponse::Redirect { status, location } => {
+            headers.push(("Location".into(), location));
+            Ok(Response {
+                status,
+                headers,
+                body: Vec::new(),
+            })
+        }
+    }
 }
 
 /// upgrade.php with the database at the pinned version: "No Update
@@ -496,4 +554,230 @@ pub(crate) fn plugin_editor(ctx: &mut Ctx) -> Result<Response> {
         headers,
         body,
     })
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod public_form_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use wprs_hooks::{Callback, HookContext};
+    use wprs_php::{Key, PhpArray, Value};
+    use wprs_sdk::{HostRequest, HostResponse, PluginHost};
+
+    use super::admin_post;
+    use crate::Ctx;
+
+    /// A throwaway SQLite file, removed (with its WAL sidecars) when the test
+    /// finishes so the suite leaves `$TMPDIR` clean.
+    struct TempDb(std::path::PathBuf);
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut candidate = self.0.clone().into_os_string();
+                candidate.push(suffix);
+                let _ = std::fs::remove_file(candidate);
+            }
+        }
+    }
+
+    /// A request-scoped context over a throwaway SQLite site carrying the
+    /// options `admin-post.php` reads. The guard is returned first so it drops
+    /// after the context (and its connection).
+    fn ctx(method: &str) -> (TempDb, Ctx) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!(
+            "wprs-admin-post-form-{}-{nanos}.sqlite",
+            std::process::id()
+        ));
+        let guard = TempDb(path.clone());
+        let config = wprs_db::DatabaseConfig::sqlite(path.to_string_lossy().into_owned());
+        wprs_db::Database::initialize_fresh(&config, |database, mut connection| {
+            let mut result = Ok(());
+            for (name, value) in [
+                (
+                    b"wprs_db_version".as_slice(),
+                    wprs_db::WPRS_DB_VERSION.as_bytes(),
+                ),
+                (b"db_version".as_slice(), wprs_db::DB_VERSION.as_bytes()),
+                (b"siteurl".as_slice(), b"https://example.test".as_slice()),
+                (b"home".as_slice(), b"https://example.test".as_slice()),
+                (b"blog_charset".as_slice(), b"UTF-8".as_slice()),
+                (b"html_type".as_slice(), b"text/html".as_slice()),
+                (b"blogname".as_slice(), b"Example".as_slice()),
+                (
+                    b"blogdescription".as_slice(),
+                    b"Just another WPRS site".as_slice(),
+                ),
+                (b"permalink_structure".as_slice(), b"".as_slice()),
+                (b"timezone_string".as_slice(), b"".as_slice()),
+                (b"blog_public".as_slice(), b"1".as_slice()),
+            ] {
+                if let Err(error) = database.insert_option_row(&mut connection, name, value, b"on")
+                {
+                    result = Err(error);
+                    break;
+                }
+            }
+            (connection, result)
+        })
+        .expect("initialise the temporary sqlite schema");
+        let database =
+            Arc::new(wprs_db::Database::connect(&config).expect("connect the temporary db"));
+        let connection = database.connection().expect("checkout a connection");
+        (guard, Ctx::new(method, database, connection))
+    }
+
+    fn header<'a>(response: &'a wprs_feeds::Response, name: &str) -> Option<&'a str> {
+        response
+            .headers
+            .iter()
+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Scenario 1: a plugin HTML response is materialised with the current
+    /// origin headers, and its callback runs exactly once.
+    #[test]
+    fn host_html_response_preserves_origin_headers() {
+        let (_site, mut ctx) = ctx("POST");
+        ctx.http_origin = Some(b"https://example.test".to_vec());
+        ctx.rest_body = (
+            b"action=contacto".to_vec(),
+            Some(b"application/x-www-form-urlencoded".to_vec()),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        ctx.hooks().add(
+            "admin_post_nopriv_contacto",
+            "contact_reply",
+            10,
+            Callback {
+                function: Arc::new(move |ctx: &mut Ctx, _args: &[Value]| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    ctx.host_set_response(HostResponse::Html {
+                        status: 200,
+                        body: "ok".into(),
+                    });
+                    Value::Null
+                }),
+                accepted_args: 0,
+            },
+        );
+
+        let response = admin_post(&mut ctx, "").expect("admin_post dispatches the action");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"ok");
+        assert_eq!(
+            header(&response, "Content-Type"),
+            Some("text/html; charset=UTF-8")
+        );
+        assert_eq!(
+            header(&response, "Access-Control-Allow-Origin"),
+            Some("https://example.test")
+        );
+        assert_eq!(
+            header(&response, "Access-Control-Allow-Credentials"),
+            Some("true")
+        );
+    }
+
+    /// Scenario 10: the pending state is request-scoped and consumed once.
+    #[test]
+    fn pending_response_is_request_scoped_and_taken_once() {
+        let (_first_site, mut first) = ctx("POST");
+        first.set_pending_request(HostRequest {
+            method: "POST".into(),
+            post: {
+                let mut post = PhpArray::new();
+                post.insert(
+                    Key::from_bytes(b"name".to_vec()),
+                    Value::String(b"Ana".to_vec()),
+                );
+                post
+            },
+            ..Default::default()
+        });
+        first.host_set_response(HostResponse::Html {
+            status: 200,
+            body: "ok".into(),
+        });
+        assert_eq!(
+            first.take_host_response(),
+            Some(HostResponse::Html {
+                status: 200,
+                body: "ok".into()
+            })
+        );
+        assert_eq!(first.take_host_response(), None);
+
+        let (_second_site, mut second) = ctx("GET");
+        second.set_pending_request(HostRequest {
+            method: "GET".into(),
+            query: {
+                let mut query = PhpArray::new();
+                query.insert(
+                    Key::from_bytes(b"email".to_vec()),
+                    Value::String(b"ana@example.com".to_vec()),
+                );
+                query
+            },
+            ..Default::default()
+        });
+        assert_eq!(second.take_host_response(), None);
+        let request = second.host_request();
+        assert_eq!(request.method, "GET");
+        assert!(!request.is_post());
+        assert_eq!(request.post_param("name"), None);
+        assert_eq!(request.param("email"), Some("ana@example.com".into()));
+    }
+
+    /// Scenario 14: invalid responses are no-ops.
+    #[test]
+    fn invalid_responses_are_dropped() {
+        let (_site, mut ctx) = ctx("POST");
+        for invalid in [
+            HostResponse::Html {
+                status: 99,
+                body: "no".into(),
+            },
+            HostResponse::Html {
+                status: 600,
+                body: "no".into(),
+            },
+            HostResponse::Bytes {
+                status: 200,
+                content_type: String::new(),
+                body: Vec::new(),
+            },
+            HostResponse::Redirect {
+                status: 200,
+                location: "/x/".into(),
+            },
+            HostResponse::Redirect {
+                status: 303,
+                location: String::new(),
+            },
+        ] {
+            ctx.host_set_response(invalid);
+            assert_eq!(ctx.take_host_response(), None);
+        }
+    }
+
+    /// Scenario 11: the front controller never consumes the admin-post
+    /// response; only `admin_post` does.
+    #[test]
+    fn index_never_consumes_a_host_response() {
+        let index = include_str!("../../../wprs-runtime/src/entry_points/index.rs");
+        assert!(
+            !index.contains("take_host_response"),
+            "index.rs must not consume the admin-post pending response"
+        );
+    }
 }
