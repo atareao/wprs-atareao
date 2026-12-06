@@ -23,7 +23,7 @@
 - [x] 4.1 Artefactos OpenSpec (`proposal`, `specs/plugin-admin-pages`, `design`, `tasks`) válidos.
 - [x] 4.2 `plans/PLAN-005.md`.
 - [x] 4.3 `docs/admin-pages.md`.
-- [ ] 4.4 PR a `development` (refs #17).
+- [x] 4.4 PR a `development` (refs #17): #18.
 
 ## 5. Follow-ups (no implementados)
 - [ ] 5.1 Enmascarar secretos en el HTML (hoy `type=password` pero `value` en claro).
