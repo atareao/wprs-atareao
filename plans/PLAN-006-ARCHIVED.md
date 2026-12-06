@@ -4,7 +4,7 @@
 - **Rama base:** `development`
 - **Ramas de trabajo:** `feature/atareao-crontab-helper`
 - **Change OpenSpec:** `openspec/changes/atareao-migration` (delta `specs/plugin-blocks/spec.md` L71-92, Scenario 4 L139-144)
-- **Estado:** C1–C5 completados, C6 pendiente (PR)
+- **Estado:** C1–C6 completados (PR #20)
  
 ## 0. Decisiones APROBADAS
 
@@ -63,7 +63,7 @@
 - [x] **C3 (GREEN)** `blocks()`/`assets()` del plugin añaden `crontab-helper`.
 - [x] **C4 (GREEN)** Implementación SSR (si aplica) + `view.js`.
 - [x] **C5 (GREEN)** Test de ruta estática (MIME) reutilizando el harness existente.
-- [ ] **C6** Verificación final + review + docs + PR.
+- [x] **C6** Verificación final + review + docs + PR.
  
 ## 6. Verificación
  
