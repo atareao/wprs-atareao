@@ -44,6 +44,8 @@ license = "GPL-2.0-or-later"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "unbounded_depth", "float_roundtrip", "arbitrary_precision"] }
+thiserror = { version = "1" }
+url = { version = "2" }
 
 # Keep dev/test builds fast: line-tables-only preserves full file:line panic
 # backtraces while slashing DWARF generation and link time; external crates

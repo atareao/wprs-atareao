@@ -117,6 +117,12 @@ impl TestCtx {
             .insert((post_id, key.to_owned()), value.to_owned());
     }
 
+    /// Store a `wp_options` value (read back by `wprs_options::get`).
+    pub(crate) fn set_option(&mut self, name: &str, value: &str) {
+        self.options
+            .insert(name.as_bytes().to_vec(), value.as_bytes().to_vec());
+    }
+
     /// Delete a `wp_postmeta` value.
     pub(crate) fn remove_meta(&mut self, post_id: i64, key: &str) {
         self.postmeta.remove(&(post_id, key.to_owned()));
@@ -466,5 +472,23 @@ impl PluginHost for TestCtx {
     }
     fn host_theme_json_dirs(&mut self) -> Vec<PathBuf> {
         Vec::new()
+    }
+}
+
+impl wprs_http_client::HttpContext for TestCtx {
+    fn home_url(&mut self) -> String {
+        "https://example.test".to_string()
+    }
+    fn site_url(&mut self) -> String {
+        "https://example.test".to_string()
+    }
+    fn wp_version(&self) -> &str {
+        "6.8"
+    }
+    fn http_config(&self) -> wprs_http_client::HttpConfig {
+        wprs_http_client::HttpConfig::default()
+    }
+    fn temp_dir(&self) -> PathBuf {
+        PathBuf::from("/tmp")
     }
 }
