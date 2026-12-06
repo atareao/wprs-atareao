@@ -68,7 +68,7 @@ Motivo: el PR A es un cambio de core con su propio riesgo de arranque; el PR B e
 A6 completado: commit `3a14b50`, push y PR https://github.com/atareao/wprs-atareao/pull/15 a `development`. `@rust-reviewer` dio APTO tras dos rondas.
 
 ### PR B — `feature/atareao-opengist-assets`
-# Estado: B1–B10 completados, B11 pendiente.
+Estado: B1–B11 completados (PR B abierto como #16).
 - [x] **B1 (RED)** Tests de `Plugin::assets()`: default vacío, `AssetScope` Front/Editor/Both, `for_block` filtra por `<!-- wp:atareao/opengist`, URL compuesta, handles/deps, sin duplicados.
 - [x] **B2 (GREEN)** Implementar E2 y cablear `wp_enqueue_scripts` + `enqueue_block_editor_assets`.
 - [x] **B3 (RED)** Tests de assets del plugin: existen los 5 ficheros; `block.json` parsea, `name`/`apiVersion`/atributos coinciden con `OpengistAttributes`; `index.js` llama a `registerBlockType('atareao/opengist'`; ningún asset contiene `onclick=`; `style.css` define `.atareao-opengist-code-container`.
@@ -79,7 +79,7 @@ A6 completado: commit `3a14b50`, push y PR https://github.com/atareao/wprs-atare
 - [x] **B8** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - [x] **B9** `@rust-reviewer`; corregir.
 - [x] **B10** `docs/opengist-block.md` + `docs/blocks-extension-registry.md`; marcar T3.5–T3.7 en `tasks.md`.
-- [ ] **B11** PR B a `development` (base A), referencia #13.
+- [x] **B11** PR B a `development` (base A), referencia #13.
 
 ## 6. Riesgos
 
