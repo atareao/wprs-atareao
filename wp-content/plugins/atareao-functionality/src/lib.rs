@@ -45,6 +45,7 @@ pub mod admin_pages;
 pub mod context;
 pub mod cpts;
 pub mod crontab_helper;
+mod html;
 pub mod meta;
 pub mod meta_boxes;
 pub mod opengist;
@@ -105,6 +106,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         opengist::register_opengist_render_callback(cx);
         crontab_helper::register_crontab_render_callback(cx);
         timestamp_helper::register_timestamp_render_callback(cx);
+        podcast_player::register_podcast_render_callback(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -133,6 +135,14 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 name: "atareao/timestamp-helper",
                 json: include_str!("../blocks/timestamp-helper/block.json"),
                 dir: "blocks/timestamp-helper",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
+            BlockDef {
+                name: "atareao/podcast-player",
+                json: include_str!("../blocks/podcast-player/block.json"),
+                dir: "blocks/podcast-player",
                 // The SDK overwrites this with `PluginMeta::slug` at aggregation.
                 plugin_slug: String::new(),
                 dynamic: true,
@@ -297,6 +307,31 @@ impl AtareaoFunctionalityPlugin {
                 in_footer: true,
                 scope: AssetScope::Front,
                 for_block: Some("atareao/timestamp-helper"),
+            }),
+            // `atareao/podcast-player`: server-side render only, so there is no
+            // view script. No `deps` either (classic-theme printer rejects
+            // scripts with dependencies).
+            Asset::Script(ScriptAsset {
+                handle: "atareao-podcast-player-editor-script",
+                src: "blocks/podcast-player/index.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/podcast-player"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-podcast-player-editor-style",
+                src: "blocks/podcast-player/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/podcast-player"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-podcast-player-style",
+                src: "blocks/podcast-player/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/podcast-player"),
             }),
         ]
     }
@@ -513,8 +548,8 @@ mod tests {
 
         assert_eq!(
             blocks.len(),
-            3,
-            "el plugin declara exactamente tres bloques"
+            4,
+            "el plugin declara exactamente cuatro bloques"
         );
         let names: Vec<&str> = blocks.iter().map(|def| def.name).collect();
         assert_eq!(
@@ -522,7 +557,8 @@ mod tests {
             [
                 "atareao/opengist",
                 "atareao/crontab-helper",
-                "atareao/timestamp-helper"
+                "atareao/timestamp-helper",
+                "atareao/podcast-player"
             ]
         );
     }
@@ -567,6 +603,27 @@ mod tests {
     }
 
     #[test]
+    fn podcast_player_block_definition_matches_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        let def = blocks
+            .iter()
+            .find(|def| def.name == "atareao/podcast-player")
+            .expect("el plugin debe declarar atareao/podcast-player");
+        assert_eq!(def.dir, "blocks/podcast-player");
+        assert!(
+            def.dynamic,
+            "atareao/podcast-player se renderiza en el servidor"
+        );
+        assert_eq!(def.plugin_slug, "");
+        assert_eq!(
+            def.json,
+            include_str!("../blocks/podcast-player/block.json"),
+            "block.json debe embeberse con include_str! sin transformar"
+        );
+    }
+
+    #[test]
     fn assets_match_contract() {
         let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
 
@@ -589,6 +646,9 @@ mod tests {
                 "atareao-timestamp-editor-style",
                 "atareao-timestamp-style",
                 "atareao-timestamp-view-script",
+                "atareao-podcast-player-editor-script",
+                "atareao-podcast-player-editor-style",
+                "atareao-podcast-player-style",
             ]
         );
     }

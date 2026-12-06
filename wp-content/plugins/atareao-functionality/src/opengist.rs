@@ -14,6 +14,8 @@ use thiserror::Error;
 use wprs_http_client::HttpContext;
 use wprs_php::{Key, PhpArray, Value};
 
+use crate::html::escape_html;
+
 /// Mensaje del legacy para configuración incompleta.
 const CONFIG_INCOMPLETE: &str =
     "Configuración de OpenGist incompleta. Revisa el servidor, usuario e ID del gist.";
@@ -149,15 +151,6 @@ pub enum OpengistError {
     HostNotAllowed(String),
     #[error("Internal host blocked: {0}")]
     InternalHost(String),
-}
-
-/// Escapa caracteres HTML especiales.
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
 }
 
 /// Normaliza un host para que allowlist y URL comparen en el mismo formato:

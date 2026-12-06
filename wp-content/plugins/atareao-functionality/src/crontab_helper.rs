@@ -17,6 +17,8 @@
 use serde::Deserialize;
 use wprs_php::{Key, PhpArray, Value};
 
+use crate::html::escape_html;
+
 /// Expression used when the block has no value.
 const DEFAULT_EXPRESSION: &str = "* * * * *";
 /// Timezone declared by `block.json`.
@@ -133,15 +135,6 @@ where
         }
         _ => DEFAULT_SHOW_NEXT_RUNS,
     })
-}
-
-/// Escapes HTML special characters. Same table as `opengist::escape_html`.
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
 }
 
 /// Clamps `showNextRuns` into `1..=50`, matching `view.js`'s
