@@ -29,4 +29,4 @@ Issue: [#25](https://github.com/atareao/wprs-atareao/issues/25) · Plan: `plans/
 - [x] 4.1 `docs/podcast-player-block.md` (atributos, binding, fallbacks, decisiones D1–D6, limitaciones).
 - [x] 4.2 Marcar T3.1–T3.4 en `openspec/changes/atareao-migration/tasks.md`.
 - [x] 4.3 `openspec validate atareao-podcast-player --strict` + archivar el change.
-- [ ] 4.4 Commits gitmoji, PR a `development` (`Closes #25`), archivar plan, `HANDOFF.md` y cierre de Fase 3.
+- [x] 4.4 Commits gitmoji, PR a `development` (`Closes #25`), archivar plan, `HANDOFF.md` y cierre de Fase 3.
