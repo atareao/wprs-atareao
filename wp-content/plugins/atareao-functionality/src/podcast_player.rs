@@ -95,6 +95,10 @@ pub fn render_podcast_player_html(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpts::PODCAST;
+    use crate::meta::{AUDIO_META, DOWNLOAD_URL_META, DURATION_META};
+    use crate::test_support::{MockPost, TestCtx};
+    use serde_json::json;
 
     // =========================================================================
     // format_duration tests
@@ -122,11 +126,15 @@ mod tests {
     /// S1 — Render con enclosure y duración
     #[test]
     fn render_podcast_player_with_enclosure_and_duration() {
-        let attrs = PodcastPlayerAttributes { episode_id: 7 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 7,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 7,
             enclosure_url: Some("https://example.com/ep.mp3".to_string()),
             duration_seconds: Some(225),
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
@@ -143,11 +151,15 @@ mod tests {
     /// S2 — Render con enclosure sin duración
     #[test]
     fn render_podcast_player_with_enclosure_no_duration() {
-        let attrs = PodcastPlayerAttributes { episode_id: 42 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 42,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 42,
             enclosure_url: Some("https://example.com/ep2.mp3".to_string()),
             duration_seconds: None,
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
@@ -164,11 +176,15 @@ mod tests {
     /// S3 — Fallback sin enclosure
     #[test]
     fn render_podcast_player_fallback_when_no_enclosure() {
-        let attrs = PodcastPlayerAttributes { episode_id: 99 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 99,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 99,
             enclosure_url: None,
             duration_seconds: Some(300),
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
@@ -179,12 +195,16 @@ mod tests {
     /// S5 — episodeId inexistente → Fallback (simulado con enclosure_url = None)
     #[test]
     fn render_podcast_player_fallback_when_episode_not_found() {
-        let attrs = PodcastPlayerAttributes { episode_id: 999 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 999,
+            ..Default::default()
+        };
         // Simulamos que el episodio no existe (o no tiene enclosure)
         let episode = PodcastEpisode {
             id: 999,
             enclosure_url: None,
             duration_seconds: None,
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
@@ -199,11 +219,15 @@ mod tests {
     /// S1 — HTML contiene <audio>, controls, src
     #[test]
     fn render_podcast_player_html_contains_audio_controls_src() {
-        let attrs = PodcastPlayerAttributes { episode_id: 7 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 7,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 7,
             enclosure_url: Some("https://example.com/ep.mp3".to_string()),
             duration_seconds: Some(225),
+            download_url: None,
         };
 
         let html = render_podcast_player_html(&attrs, &episode);
@@ -222,11 +246,15 @@ mod tests {
     /// S3 — Fallback HTML no contiene <audio>
     #[test]
     fn render_podcast_player_html_fallback_no_audio_tag() {
-        let attrs = PodcastPlayerAttributes { episode_id: 99 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 99,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 99,
             enclosure_url: None,
             duration_seconds: Some(300),
+            download_url: None,
         };
 
         let html = render_podcast_player_html(&attrs, &episode);
@@ -251,11 +279,15 @@ mod tests {
         // En la implementación real, esto se probaría integrando con el sistema
         // de Block Bindings del core. Aquí simulamos que el binding resolvió
         // episode_id = 123 (diferente al que podría venir en el markup).
-        let attrs = PodcastPlayerAttributes { episode_id: 123 }; // valor resuelto por binding
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 123,
+            ..Default::default()
+        }; // valor resuelto por binding
         let episode = PodcastEpisode {
             id: 123,
             enclosure_url: Some("https://example.com/bound-ep.mp3".to_string()),
             duration_seconds: Some(180),
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
@@ -279,15 +311,364 @@ mod tests {
     /// Enclosure vacío (Some("")) → tratado como sin enclosure → Fallback
     #[test]
     fn render_podcast_player_empty_enclosure_is_fallback() {
-        let attrs = PodcastPlayerAttributes { episode_id: 10 };
+        let attrs = PodcastPlayerAttributes {
+            episode_id: 10,
+            ..Default::default()
+        };
         let episode = PodcastEpisode {
             id: 10,
             enclosure_url: Some("".to_string()),
             duration_seconds: Some(100),
+            download_url: None,
         };
 
         let result = render_podcast_player(&attrs, &episode);
 
         assert_eq!(result, PodcastPlayerRender::Fallback);
+    }
+
+    // =========================================================================
+    // parse_podcast_attributes tests (Requirement: SSR del reproductor)
+    // =========================================================================
+
+    /// `{}` cae a los defaults que declara `block.json`.
+    #[test]
+    fn parse_podcast_attributes_defaults() {
+        let attrs = parse_podcast_attributes(&json!({}));
+
+        assert_eq!(attrs.post_id, 0);
+        assert_eq!(attrs.episode_id, 0);
+        assert!(!attrs.auto_play);
+        assert!(attrs.show_download, "showDownload nace en true");
+        assert_eq!(attrs.theme, PodcastTheme::Auto);
+        assert_eq!(attrs, PodcastPlayerAttributes::default());
+    }
+
+    /// `episodeId` llega como número desde el editor y como cadena numérica
+    /// desde el camino de Block Bindings.
+    #[test]
+    fn parse_podcast_attributes_reads_episode_id_from_number_and_string() {
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "episodeId": 42 })).episode_id,
+            42
+        );
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "episodeId": "42" })).episode_id,
+            42
+        );
+    }
+
+    /// Valores no numéricos, negativos o de otro tipo → `0`.
+    #[test]
+    fn parse_podcast_attributes_rejects_non_numeric_episode_id() {
+        for raw in [
+            json!({ "episodeId": "no-es-numero" }),
+            json!({ "episodeId": "42abc" }),
+            json!({ "episodeId": -7 }),
+            json!({ "episodeId": true }),
+            json!({ "episodeId": null }),
+        ] {
+            assert_eq!(
+                parse_podcast_attributes(&raw).episode_id,
+                0,
+                "episodeId inválido debe valer 0: {raw}"
+            );
+        }
+    }
+
+    /// `postId` se lee con las mismas reglas que `episodeId`.
+    #[test]
+    fn parse_podcast_attributes_reads_post_id() {
+        assert_eq!(parse_podcast_attributes(&json!({ "postId": 7 })).post_id, 7);
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "postId": "7" })).post_id,
+            7
+        );
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "postId": "no-es-numero" })).post_id,
+            0
+        );
+    }
+
+    /// `autoPlay` y `showDownload` solo aceptan booleanos; el resto de tipos se
+    /// ignora y queda el default.
+    #[test]
+    fn parse_podcast_attributes_reads_booleans() {
+        let attrs = parse_podcast_attributes(&json!({
+            "autoPlay": true,
+            "showDownload": false
+        }));
+        assert!(attrs.auto_play);
+        assert!(!attrs.show_download);
+
+        let garbage = parse_podcast_attributes(&json!({
+            "autoPlay": "yes",
+            "showDownload": 0
+        }));
+        assert!(!garbage.auto_play);
+        assert!(garbage.show_download);
+    }
+
+    /// Los tres valores del enum de `theme`.
+    #[test]
+    fn parse_podcast_attributes_reads_every_theme() {
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "theme": "light" })).theme,
+            PodcastTheme::Light
+        );
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "theme": "dark" })).theme,
+            PodcastTheme::Dark
+        );
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "theme": "auto" })).theme,
+            PodcastTheme::Auto
+        );
+    }
+
+    /// `theme` fuera del enum o de tipo incorrecto → `auto`.
+    #[test]
+    fn parse_podcast_attributes_theme_outside_enum_falls_back_to_auto() {
+        for raw in [
+            json!({ "theme": "neón" }),
+            json!({ "theme": "DARK" }),
+            json!({ "theme": 3 }),
+            json!({ "theme": null }),
+        ] {
+            assert_eq!(
+                parse_podcast_attributes(&raw).theme,
+                PodcastTheme::Auto,
+                "theme inválido debe caer a auto: {raw}"
+            );
+        }
+    }
+
+    // =========================================================================
+    // render_podcast_player_html tests (Requirements: SSR del reproductor)
+    // =========================================================================
+
+    /// Episodio del primer escenario de la spec.
+    fn episode_with_download() -> PodcastEpisode {
+        PodcastEpisode {
+            id: 7,
+            enclosure_url: Some("https://cdn.example/ep1.mp3".to_string()),
+            duration_seconds: Some(225),
+            download_url: Some("https://cdn.example/ep1.mp3?dl=1".to_string()),
+        }
+    }
+
+    /// Escenario «Episodio con enclosure y descarga».
+    #[test]
+    fn render_block_html_emits_theme_duration_and_download() {
+        let attrs = parse_podcast_attributes(&json!({ "postId": 7, "theme": "dark" }));
+
+        let html = render_podcast_player_html(&attrs, &episode_with_download());
+
+        assert!(
+            html.contains(r#"<div class="wp-block-atareao-podcast-player" data-theme="dark">"#),
+            "el contenedor debe llevar data-theme: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"<audio controls preload="metadata" src="https://cdn.example/ep1.mp3">"#
+            ),
+            "el audio debe llevar controls y preload=metadata: {html}"
+        );
+        assert!(
+            html.contains(r#"<div class="duration">3:45</div>"#),
+            "la duración debe formatearse como m:ss: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"<a class="download" href="https://cdn.example/ep1.mp3?dl=1" download>"#
+            ),
+            "showDownload con _download_url debe emitir el enlace: {html}"
+        );
+        assert!(
+            html.contains("Descargar"),
+            "el enlace debe rotularse: {html}"
+        );
+        assert!(
+            !html.contains("autoplay"),
+            "autoPlay=false no emite autoplay"
+        );
+    }
+
+    /// Escenario «autoPlay y tema inválido».
+    #[test]
+    fn render_block_html_adds_autoplay_and_normalizes_invalid_theme() {
+        let attrs = parse_podcast_attributes(&json!({
+            "autoPlay": true,
+            "theme": "neón"
+        }));
+
+        let html = render_podcast_player_html(&attrs, &episode_with_download());
+
+        assert!(
+            html.contains("autoplay"),
+            "autoPlay=true emite autoplay: {html}"
+        );
+        assert!(
+            html.contains(r#"data-theme="auto""#),
+            "un tema fuera del enum cae a auto: {html}"
+        );
+    }
+
+    /// `src` y el `href` de descarga se escapan antes de entrar en el HTML.
+    #[test]
+    fn render_block_html_escapes_enclosure_and_download_urls() {
+        let attrs = PodcastPlayerAttributes::default();
+        let episode = PodcastEpisode {
+            id: 8,
+            enclosure_url: Some("https://cdn.example/a.mp3?x=1&y=<script>".to_string()),
+            duration_seconds: Some(60),
+            download_url: Some("https://cdn.example/a.mp3?dl=1&q=\"d\"".to_string()),
+        };
+
+        let html = render_podcast_player_html(&attrs, &episode);
+
+        assert!(
+            html.contains("src=\"https://cdn.example/a.mp3?x=1&amp;y=&lt;script&gt;\""),
+            "el src debe escapar & y <>: {html}"
+        );
+        assert!(
+            html.contains("href=\"https://cdn.example/a.mp3?dl=1&amp;q=&quot;d&quot;\""),
+            "el href debe escapar & y comillas: {html}"
+        );
+        assert!(!html.contains("<script>"), "no debe colarse HTML crudo");
+    }
+
+    /// Escenario «Fallback sin enclosure»: `javascript:` no es una URL válida.
+    #[test]
+    fn render_block_html_rejects_javascript_urls() {
+        let attrs = PodcastPlayerAttributes::default();
+        let episode = PodcastEpisode {
+            id: 9,
+            enclosure_url: Some("javascript:alert(1)".to_string()),
+            duration_seconds: Some(60),
+            download_url: None,
+        };
+
+        let html = render_podcast_player_html(&attrs, &episode);
+
+        assert!(
+            html.contains("No audio available"),
+            "debe caer al fallback: {html}"
+        );
+        assert!(!html.contains("<audio"), "el fallback no lleva <audio>");
+        assert!(
+            !html.contains("javascript:"),
+            "no debe emitirse la URL original"
+        );
+    }
+
+    /// Escenario «Fallback sin enclosure» sin URL alguna: fallback exacto de la
+    /// spec, con el tema resuelto y sin `<audio>`.
+    #[test]
+    fn render_block_html_falls_back_without_enclosure() {
+        let attrs = parse_podcast_attributes(&json!({ "theme": "light" }));
+        let episode = PodcastEpisode {
+            id: 10,
+            enclosure_url: None,
+            duration_seconds: Some(300),
+            download_url: Some("https://cdn.example/x.zip".to_string()),
+        };
+
+        let html = render_podcast_player_html(&attrs, &episode);
+
+        assert_eq!(
+            html,
+            r#"<div class="wp-block-atareao-podcast-player" data-theme="light"><div class="fallback">No audio available</div></div>"#
+        );
+    }
+
+    /// `showDownload=false` o ausencia de `_download_url` → sin enlace.
+    #[test]
+    fn render_block_html_hides_download_when_disabled_or_absent() {
+        let disabled = parse_podcast_attributes(&json!({ "showDownload": false }));
+        let html = render_podcast_player_html(&disabled, &episode_with_download());
+        assert!(
+            !html.contains(r#"class="download""#),
+            "showDownload=false oculta el enlace: {html}"
+        );
+        assert!(
+            html.contains("<audio"),
+            "el audio sigue emitiéndose: {html}"
+        );
+
+        let enabled = PodcastPlayerAttributes::default();
+        let mut no_download_url = episode_with_download();
+        no_download_url.download_url = None;
+        let html = render_podcast_player_html(&enabled, &no_download_url);
+        assert!(
+            !html.contains(r#"class="download""#),
+            "sin _download_url no hay enlace aunque showDownload=true: {html}"
+        );
+    }
+
+    /// `duration` inválida → `0:00`.
+    #[test]
+    fn render_block_html_invalid_duration_is_0_00() {
+        let attrs = PodcastPlayerAttributes::default();
+        let mut episode = episode_with_download();
+        episode.duration_seconds = None;
+
+        let html = render_podcast_player_html(&attrs, &episode);
+
+        assert!(
+            html.contains(r#"<div class="duration">0:00</div>"#),
+            "sin duración válida debe pintarse 0:00: {html}"
+        );
+    }
+
+    // =========================================================================
+    // Resolución del episodio desde los metas del CPT
+    // =========================================================================
+
+    /// El episodio se construye desde `mp3-url`, `duration` y `_download_url`.
+    #[test]
+    fn episode_from_meta_reads_audio_duration_and_download() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            200,
+            PODCAST,
+            "ep-200",
+            "http://example.com/ep-200",
+        ));
+        cx.set_meta(200, AUDIO_META, "https://cdn.example/ep1.mp3");
+        cx.set_meta(200, DURATION_META, "225");
+        cx.set_meta(200, DOWNLOAD_URL_META, "https://cdn.example/ep1.mp3?dl=1");
+
+        let attrs = parse_podcast_attributes(&json!({ "episodeId": 200 }));
+        let episode = episode_from_meta(&mut cx, &attrs).expect("el episodio debe resolverse");
+
+        assert_eq!(episode.id, 200);
+        assert_eq!(
+            episode.enclosure_url.as_deref(),
+            Some("https://cdn.example/ep1.mp3")
+        );
+        assert_eq!(episode.duration_seconds, Some(225));
+        assert_eq!(
+            episode.download_url.as_deref(),
+            Some("https://cdn.example/ep1.mp3?dl=1")
+        );
+    }
+
+    /// Escenario «Sin episodio resoluble»: `episodeId = 0` y `postId = 0` sin
+    /// post actual (D2: `episodeId` → `postId` → ninguno) → fallback sin panics.
+    #[test]
+    fn render_block_html_falls_back_without_a_resolvable_episode() {
+        let mut cx = TestCtx::new();
+        // Aunque la petición tenga un post actual, no se usa como episodio.
+        cx.set_current_post_id(Some(200));
+        let attrs = PodcastPlayerAttributes::default();
+
+        assert_eq!(episode_from_meta(&mut cx, &attrs), None);
+        let html = render_podcast_block_html(&mut cx, &attrs);
+        assert!(
+            html.contains("No audio available"),
+            "debe caer al fallback: {html}"
+        );
+        assert!(!html.contains("<audio"), "el fallback no lleva <audio>");
     }
 }

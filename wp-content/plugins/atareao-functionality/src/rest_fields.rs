@@ -240,6 +240,14 @@ mod tests {
         }
     }
 
+    /// A numeric binding value (`PhpValue::Int`), the shape `episodeId` needs.
+    fn int_of(value: Option<PhpValue>) -> Option<i64> {
+        match value {
+            Some(PhpValue::Int(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     fn key_of<'a>(arr: &'a PhpArray, key: &str) -> Option<&'a PhpValue> {
         arr.get(&Key::from_bytes(key.as_bytes().to_vec()))
     }
@@ -431,6 +439,74 @@ mod tests {
                 &no_post,
                 &PhpArray::new()
             )),
+            None
+        );
+    }
+
+    /// `key: "id"` se resuelve como número (no como cadena): lo consume
+    /// `episodeId`, un atributo `number` del bloque.
+    #[test]
+    fn podcast_binding_resolves_id_as_a_number() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+        post(&mut cx, 200, PODCAST);
+
+        let args = array(&[("key", string("id")), ("post_id", string("200"))]);
+        let value = get_binding(&mut cx, "atareao/podcast", &args, &PhpArray::new());
+
+        assert_eq!(int_of(value), Some(200));
+    }
+
+    /// `id` comparte el orden de resolución del resto de claves:
+    /// `args.post_id` -> `block_context.postId` -> el post de la petición.
+    #[test]
+    fn podcast_binding_resolves_id_with_the_shared_post_order() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+        post(&mut cx, 200, PODCAST);
+        post(&mut cx, 201, PODCAST);
+        post(&mut cx, 202, PODCAST);
+
+        // 1. `args.post_id` gana aunque exista `block_context.postId`.
+        let args = array(&[("key", string("id")), ("post_id", string("200"))]);
+        let context = array(&[("postId", PhpValue::Int(201))]);
+        assert_eq!(
+            int_of(get_binding(&mut cx, "atareao/podcast", &args, &context)),
+            Some(200)
+        );
+
+        // 2. Sin `args`, resuelve `block_context.postId`.
+        let args = array(&[("key", string("id"))]);
+        assert_eq!(
+            int_of(get_binding(&mut cx, "atareao/podcast", &args, &context)),
+            Some(201)
+        );
+
+        // 3. Sin ninguno de los dos, el post de la petición.
+        cx.set_current_post_id(Some(202));
+        assert_eq!(
+            int_of(get_binding(
+                &mut cx,
+                "atareao/podcast",
+                &args,
+                &PhpArray::new()
+            )),
+            Some(202)
+        );
+    }
+
+    /// Escenario «Clave desconocida»: la fuente devuelve `None` y el bloque cae
+    /// al fallback.
+    #[test]
+    fn podcast_binding_returns_none_for_the_unknown_key_no_existe() {
+        let mut cx = TestCtx::new();
+        register(&mut cx);
+        post(&mut cx, 200, PODCAST);
+
+        let args = array(&[("key", string("no-existe")), ("post_id", string("200"))]);
+
+        assert_eq!(
+            get_binding(&mut cx, "atareao/podcast", &args, &PhpArray::new()),
             None
         );
     }
