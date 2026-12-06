@@ -145,6 +145,12 @@ impl Drop for Site {
 }
 
 impl Site {
+    /// The booted site state, for tests that answer entry points other than
+    /// the REST controllers.
+    pub fn boot(&self) -> &Arc<wprs_runtime::Boot> {
+        &self.boot
+    }
+
     /// Creates the site database (`seed` runs inside the schema install, so the
     /// tables exist), writes the configuration and boots the runtime.
     pub fn new(

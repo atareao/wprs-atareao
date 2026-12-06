@@ -469,6 +469,10 @@ pub struct Ctx {
     /// Redirect que un plugin pidió con `host_redirect`; lo consume el front
     /// controller o `template_redirect`.
     pending_redirect: Option<(Vec<u8>, u16)>,
+    /// Petición HTTP expuesta a los plugins mientras se despacha `admin_post`.
+    pending_request: Option<wprs_sdk::HostRequest>,
+    /// Respuesta que un plugin encoló para terminar la petición actual.
+    pending_response: Option<wprs_sdk::HostResponse>,
     theme: wprs_theme::ThemeState,
     pub request_uri: Vec<u8>,
     pub request_host: Vec<u8>,
@@ -546,6 +550,18 @@ impl Ctx {
             .is_some_and(config::Constant::to_bool)
     }
 
+    /// Guarda la petición antes de despachar el hook. Uso interno de
+    /// `screens/misc.rs` (mismo crate tras la inclusión por `#[path]`).
+    pub(crate) fn set_pending_request(&mut self, request: wprs_sdk::HostRequest) {
+        self.pending_request = Some(request);
+    }
+
+    /// Consume y devuelve la respuesta pendiente. Tras la primera llamada
+    /// devuelve `None` (se hace `take`, no `clone`).
+    pub(crate) fn take_host_response(&mut self) -> Option<wprs_sdk::HostResponse> {
+        self.pending_response.take()
+    }
+
     /// A logged-out context with no client input, no hooks and no configured
     /// constants. Every context starts here (or at [`Ctx::booted`]), so a new
     /// field is added in one place.
@@ -580,6 +596,8 @@ impl Ctx {
             render: Default::default(),
             feed: Default::default(),
             pending_redirect: None,
+            pending_request: None,
+            pending_response: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -700,6 +718,8 @@ impl Ctx {
             render: Default::default(),
             feed: Default::default(),
             pending_redirect: None,
+            pending_request: None,
+            pending_response: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -2308,6 +2328,23 @@ fn queue_pending_redirect(slot: &mut Option<(Vec<u8>, u16)>, url: &str, status: 
     *slot = Some((url.as_bytes().to_vec(), status));
 }
 
+/// `host_set_response`'s validity rule: a 2xx–5xx status always, a 3xx with a
+/// non-empty `Location` for redirects, and a declared content type for bytes.
+fn valid_host_response(response: &wprs_sdk::HostResponse) -> bool {
+    use wprs_sdk::HostResponse;
+    match response {
+        HostResponse::Html { status, .. } => (200..=599).contains(status),
+        HostResponse::Bytes {
+            status,
+            content_type,
+            ..
+        } => (200..=599).contains(status) && !content_type.is_empty(),
+        HostResponse::Redirect { status, location } => {
+            (300..=399).contains(status) && !location.is_empty()
+        }
+    }
+}
+
 impl wprs_sdk::PluginHost for Ctx {
     fn host_site_url(&mut self) -> String {
         login::site_url(self, "", None)
@@ -2516,6 +2553,16 @@ impl wprs_sdk::PluginHost for Ctx {
 
     fn host_redirect(&mut self, url: &str, status: u16) {
         queue_pending_redirect(&mut self.pending_redirect, url, status);
+    }
+
+    fn host_request(&mut self) -> wprs_sdk::HostRequest {
+        self.pending_request.clone().unwrap_or_default()
+    }
+
+    fn host_set_response(&mut self, response: wprs_sdk::HostResponse) {
+        if self.pending_response.is_none() && valid_host_response(&response) {
+            self.pending_response = Some(response);
+        }
     }
 
     fn host_query_posts(

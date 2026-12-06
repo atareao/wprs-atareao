@@ -2,10 +2,10 @@
 
 pub use crate::extensions::{
     AdminPageMeta, AdminPageRegistration, AdminPageRequest, AdminPageResponse, BlockBindingSource,
-    ExtensionContext, ExtensionRegistry, HostPostQuery, HostPostSummary, MetaBoxPost,
-    MetaBoxRegistration, RestPostFieldRegistration, ShortcodeRegistration, register_admin_page,
-    register_block_bindings_source, register_meta_box, register_rest_post_field,
-    register_shortcode,
+    ExtensionContext, ExtensionRegistry, HostPostQuery, HostPostSummary, HostRequest, HostResponse,
+    MetaBoxPost, MetaBoxRegistration, RestPostFieldRegistration, ShortcodeRegistration,
+    register_admin_page, register_block_bindings_source, register_meta_box,
+    register_rest_post_field, register_shortcode,
 };
 pub use crate::formatting::{
     absint, esc_attr, esc_html, esc_textarea, esc_url, sanitize_key, sanitize_text_field,
