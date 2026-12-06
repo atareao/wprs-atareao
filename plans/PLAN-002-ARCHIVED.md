@@ -4,7 +4,7 @@
 - Issue: https://github.com/atareao/wprs-atareao/issues/3
 - OpenSpec change: `openspec/changes/atareao-migration` — specs `plugin-core`, `plugin-blocks`, `plugin-podcast`, `plugin-integrations`
 - Base: `development` @ `056ec79`
-- Estado: en curso
+- Estado: completado (S6, validación verde — ver docs/atareao-functionality.md)
 - Doc de feature (al cerrar): `docs/atareao-functionality.md`
 
 ## Objetivo
@@ -114,9 +114,9 @@ cargo build -p wprs --bin wprs
 ```
 
 ## Definición de Done
-- [ ] Los 5 CPTs registrados y accesibles (archivo, single, REST).
-- [ ] Rewrite rules del spec resueltas con sus tests.
-- [ ] Meta + REST fields + bindings con tests.
-- [ ] `podcast-player` renderiza audio real; `contact-form` entrega a Matrix con tests y sin filtrar secretos.
-- [ ] Workspace verde (test, clippy, fmt) y auditoría sin bloqueantes.
-- [ ] `docs/atareao-functionality.md` escrito y `tasks.md` actualizado.
+- [x] Los 5 CPTs registrados y accesibles (archivo, single, REST).
+- [x] Rewrite rules del spec resueltas con sus tests.
+- [x] Meta + REST fields + bindings con tests.
+- [x] `podcast-player` renderiza audio real; `contact-form` entrega a Matrix con tests y sin filtrar secretos.
+- [x] Workspace verde (test, clippy, fmt) y auditoría sin bloqueantes.
+- [x] `docs/atareao-functionality.md` escrito y `tasks.md` actualizado.
