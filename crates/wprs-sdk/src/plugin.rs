@@ -10,6 +10,8 @@ use std::{
 
 use wprs_model::post_defs::{ContentDefs, ContentDefsError, PostTypeDef, TaxonomyDef};
 
+pub use wprs_model::block_defs::BlockDef;
+
 /// Current `wprs-sdk` crate version, checked against plugin manifests and metadata.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -130,13 +132,24 @@ pub trait Plugin<C>: Send + Sync {
     fn taxonomies(&self) -> Vec<TaxonomyDef> {
         Vec::new()
     }
+
+    /// Block types this plugin declares. Default: none.
+    fn blocks(&self) -> Vec<BlockDef> {
+        Vec::new()
+    }
 }
 
 /// Errors produced by plugin registration, version validation, or isolated execution.
+///
+/// `#[non_exhaustive]`: new failure modes may be added without a breaking
+/// change, so callers must use a wildcard arm when matching exhaustively.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PluginError {
     DuplicateSlug(String),
     DuplicateFile(String),
+    /// Two active plugins declare a block with the same `name`.
+    DuplicateBlock(String),
     NotFound(String),
     IncompatibleSdk {
         slug: String,
@@ -155,6 +168,7 @@ impl fmt::Display for PluginError {
         match self {
             Self::DuplicateSlug(slug) => write!(f, "duplicate plugin slug: {slug}"),
             Self::DuplicateFile(file) => write!(f, "duplicate plugin file: {file}"),
+            Self::DuplicateBlock(name) => write!(f, "duplicate block name: {name}"),
             Self::NotFound(id) => write!(f, "plugin not found: {id}"),
             Self::IncompatibleSdk {
                 slug,
@@ -361,6 +375,35 @@ impl<C> PluginRegistry<C> {
         errors
     }
 
+    /// Aggregate the block definitions declared by every active plugin, in
+    /// `active_files` order. A block name declared twice is
+    /// [`PluginError::DuplicateBlock`]; a plugin whose `blocks()` panics yields
+    /// [`PluginError::Panicked`] with phase `"blocks"`.
+    pub fn block_defs_active(&self, active_files: &[String]) -> Result<Vec<BlockDef>, PluginError> {
+        let mut defs: Vec<BlockDef> = Vec::new();
+        for file in active_files {
+            let Some(&idx) = self.by_file.get(file).or_else(|| self.by_slug.get(file)) else {
+                continue;
+            };
+            let (meta, plugin) = &self.plugins[idx];
+            let declared = run_isolated(&meta.slug, "blocks", || plugin.blocks())?;
+            for def in declared {
+                if defs.iter().any(|existing| existing.name == def.name) {
+                    return Err(PluginError::DuplicateBlock(def.name.to_owned()));
+                }
+                // The owning plugin always wins: the folder served under
+                // `/wp-content/plugins/<slug>/` is the plugin slug, never the
+                // block namespace. A `plugin_slug` the plugin set in its
+                // `BlockDef` is overwritten here.
+                defs.push(BlockDef {
+                    plugin_slug: meta.slug.clone(),
+                    ..def
+                });
+            }
+        }
+        Ok(defs)
+    }
+
     /// Aggregate the post types and taxonomies declared by every registered
     /// plugin, rejecting duplicates, built-in collisions and taxonomies
     /// attached to post types that no built-in or plugin declares.
@@ -455,6 +498,7 @@ mod content_defs_tests {
         meta: PluginMeta,
         post_types: Vec<PostTypeDef>,
         taxonomies: Vec<TaxonomyDef>,
+        blocks: Vec<BlockDef>,
     }
 
     impl TestPlugin {
@@ -463,6 +507,7 @@ mod content_defs_tests {
                 meta: PluginMeta::new(slug, slug, "1.0.0"),
                 post_types: Vec::new(),
                 taxonomies: Vec::new(),
+                blocks: Vec::new(),
             }
         }
 
@@ -473,6 +518,11 @@ mod content_defs_tests {
 
         fn with_taxonomy(mut self, def: TaxonomyDef) -> Self {
             self.taxonomies.push(def);
+            self
+        }
+
+        fn with_block(mut self, block: BlockDef) -> Self {
+            self.blocks.push(block);
             self
         }
     }
@@ -490,6 +540,10 @@ mod content_defs_tests {
 
         fn taxonomies(&self) -> Vec<TaxonomyDef> {
             self.taxonomies.clone()
+        }
+
+        fn blocks(&self) -> Vec<BlockDef> {
+            self.blocks.clone()
         }
     }
 
@@ -662,6 +716,155 @@ mod content_defs_tests {
         assert_eq!(
             err.to_string(),
             "invalid post type definition: post type name must not be empty"
+        );
+    }
+
+    const BLOCK_JSON: &str = r#"{"name":"atareao/opengist","title":"Opengist"}"#;
+
+    fn opengist_block() -> BlockDef {
+        BlockDef {
+            name: "atareao/opengist",
+            json: BLOCK_JSON,
+            dir: "blocks/opengist",
+            plugin_slug: String::new(),
+            dynamic: true,
+        }
+    }
+
+    #[test]
+    fn blocks_default_is_empty() {
+        assert!(TestPlugin::new("alpha").blocks().is_empty());
+    }
+
+    #[test]
+    fn block_defs_active_aggregates_active_plugins_in_registration_order() {
+        let registry = registry(vec![
+            TestPlugin::new("alpha")
+                .with_block(opengist_block())
+                .with_block(BlockDef {
+                    name: "atareao/second",
+                    json: BLOCK_JSON,
+                    dir: "blocks/second",
+                    plugin_slug: String::new(),
+                    dynamic: false,
+                }),
+            TestPlugin::new("beta").with_block(BlockDef {
+                name: "atareao/inactive",
+                json: BLOCK_JSON,
+                dir: "blocks/inactive",
+                plugin_slug: String::new(),
+                dynamic: false,
+            }),
+        ]);
+
+        let defs = registry
+            .block_defs_active(&["alpha/alpha.php".to_owned()])
+            .expect("active blocks aggregate");
+
+        assert_eq!(
+            defs.iter().map(|b| b.name).collect::<Vec<_>>(),
+            vec!["atareao/opengist", "atareao/second"],
+        );
+    }
+
+    #[test]
+    fn block_defs_active_ignores_unregistered_files_and_accepts_slugs() {
+        let registry = registry(vec![TestPlugin::new("alpha").with_block(opengist_block())]);
+
+        let by_file = registry
+            .block_defs_active(&["alpha/alpha.php".to_owned()])
+            .expect("aggregates by plugin file");
+        let by_slug = registry
+            .block_defs_active(&["alpha".to_owned()])
+            .expect("aggregates by plugin slug");
+        let unknown = registry
+            .block_defs_active(&["ghost/ghost.php".to_owned()])
+            .expect("unknown files are ignored");
+
+        assert_eq!(by_file, by_slug);
+        assert_eq!(by_file.len(), 1);
+        assert!(unknown.is_empty());
+    }
+
+    #[test]
+    fn block_defs_active_injects_the_plugin_meta_slug() {
+        let registry = registry(vec![
+            TestPlugin::new("atareao-functionality").with_block(opengist_block()),
+        ]);
+
+        let defs = registry
+            .block_defs_active(&["atareao-functionality/atareao-functionality.php".to_owned()])
+            .expect("active blocks aggregate");
+
+        assert_eq!(defs[0].plugin_slug, "atareao-functionality");
+    }
+
+    #[test]
+    fn block_defs_active_overwrites_a_declared_plugin_slug() {
+        let declared = BlockDef {
+            name: "atareao/opengist",
+            json: BLOCK_JSON,
+            dir: "blocks/opengist",
+            plugin_slug: "wrong-slug".to_owned(),
+            dynamic: true,
+        };
+        let registry = registry(vec![
+            TestPlugin::new("atareao-functionality").with_block(declared),
+        ]);
+
+        let defs = registry
+            .block_defs_active(&["atareao-functionality/atareao-functionality.php".to_owned()])
+            .expect("active blocks aggregate");
+
+        assert_eq!(defs[0].plugin_slug, "atareao-functionality");
+    }
+
+    #[test]
+    fn block_defs_active_rejects_duplicate_block_names() {
+        let registry = registry(vec![
+            TestPlugin::new("alpha").with_block(opengist_block()),
+            TestPlugin::new("beta").with_block(opengist_block()),
+        ]);
+
+        assert_eq!(
+            registry.block_defs_active(&["alpha/alpha.php".to_owned(), "beta/beta.php".to_owned()]),
+            Err(PluginError::DuplicateBlock("atareao/opengist".to_owned())),
+        );
+    }
+
+    struct PanickyBlocks;
+
+    impl Plugin<()> for PanickyBlocks {
+        fn meta(&self) -> PluginMeta {
+            PluginMeta::new("panicky-blocks", "Panicky Blocks", "1.0.0")
+        }
+
+        fn load(&self, _cx: &mut ()) {}
+
+        fn blocks(&self) -> Vec<BlockDef> {
+            panic!("boom inside plugin blocks");
+        }
+    }
+
+    #[test]
+    fn block_defs_active_isolates_a_panicking_blocks() {
+        let mut registry = PluginRegistry::<()>::new();
+        registry
+            .register(Arc::new(PanickyBlocks))
+            .expect("register panicky plugin");
+
+        let error = registry
+            .block_defs_active(&["panicky-blocks/panicky-blocks.php".to_owned()])
+            .expect_err("a panicking blocks() must surface as an error");
+
+        assert!(
+            matches!(
+                &error,
+                PluginError::Panicked { slug, phase: "blocks", message }
+                    if slug == "panicky-blocks"
+                        && message.contains("boom inside plugin blocks")
+            ),
+            "unexpected error: {error:?}"
         );
     }
 }
