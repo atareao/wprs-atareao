@@ -136,6 +136,14 @@ pub struct Site {
     _dir: PathBuf,
 }
 
+impl Drop for Site {
+    /// Removes the throwaway directory once the site is gone; best effort, a
+    /// failure never fails the test.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self._dir);
+    }
+}
+
 impl Site {
     /// Creates the site database (`seed` runs inside the schema install, so the
     /// tables exist), writes the configuration and boots the runtime.
@@ -227,14 +235,16 @@ impl Site {
     }
 }
 
-/// A deterministic SQLite path under the OS temporary directory.
+/// A deterministic SQLite path under the shared `wprs-tests` temporary
+/// directory, removed again when the [`Site`] is dropped.
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
-    let dir =
-        std::env::temp_dir().join(format!("wprs-rest-{label}-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir()
+        .join("wprs-tests")
+        .join(format!("wprs-rest-{label}-{}-{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create the temporary directory");
     dir

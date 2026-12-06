@@ -250,6 +250,28 @@ const PER_PAGE: (&str, Arg) = (
     },
 );
 
+/// The `<base>_exclude` term filter name of a REST taxonomy, interned once per
+/// base.
+///
+/// The base is borrowed from the type's static taxonomy table, so the joined
+/// name is leaked once and looked up afterwards: no `format!` allocation per
+/// validation (PLAN-009 follow-up).
+fn exclude_name(base: &'static str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = names.get(base) {
+        return existing;
+    }
+    let leaked = crate::routes::intern(&format!("{base}_exclude"));
+    names.insert(base, leaked);
+    leaked
+}
+
 /// The collection and item arguments WP_REST_Posts_Controller registers, for a
 /// post type installed by the overlay (PLAN-009 D5).
 ///
@@ -332,10 +354,7 @@ fn post_type_args(ty: &crate::posts::PostType, item: bool) -> Vec<(&'static str,
     }
     for base in bases {
         args.push((base, Arg::Terms));
-        args.push((
-            crate::routes::intern(&format!("{base}_exclude")),
-            Arg::Terms,
-        ));
+        args.push((exclude_name(base), Arg::Terms));
     }
     if ty.formats {
         args.push(("format", Arg::Formats));

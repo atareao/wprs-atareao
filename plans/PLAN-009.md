@@ -26,7 +26,7 @@ Que un CPT o taxonomía registrado en runtime por un plugin tenga rutas REST ope
 
 - **D1** Tabla compuesta = builtins primero + dinámicas del overlay en orden de registro; colisión de `rest_base` con un builtin → se descarta la dinámica con `tracing::warn!`, nunca panic ni abort del arranque.
 - **D2** Identidad de ruta por descriptor `RouteEntry`/`RouteOrigin` (`Builtin` | `PostType(name)` | `Taxonomy(name)`), no por índice.
-- **D3** `PostType` con `Cow<'static, str>`: builtin prestados (`Borrowed`), dinámicos propios. Plan B si `Cow` choca con los `const`: `Box::leak` del propio `PostType`, como ya hace el overlay.
+- **D3** `PostType` con `&'static`: los builtin siguen siendo `const` y el dinámico se construye con `Box::leak` de arranque, como ya hace el overlay (memoria de vida del proceso, sin `Cow`).
 - **D4** Handlers builtin **intactos**; los dinámicos se registran aparte y resuelven el tipo por `Call.route`. Byte-compat por construcción.
 - **D5** `params.rs`: rama genérica por `RouteOrigin` que reutiliza la tabla de posts/terms, sin enumerar patrones nuevos.
 - **D6** `discovery::route_items` consulta la tabla compuesta: `wp:items` sólo si la ruta existe.
@@ -37,38 +37,38 @@ Que un CPT o taxonomía registrado en runtime por un plugin tenga rutas REST ope
 
 ### PR único: `feature/atareao-rest-dynamic-cpt-routes`
 
-- [ ] 1.1 RED R1: tabla compuesta (builtin + dinámico, colisión descartada con aviso, `rest_base` inválido sin panic).
-- [ ] 1.2 RED R2/R3: colección e ítem de CPT dinámico (campos, `context=view|edit|embed`, `X-WP-Total`/`X-WP-TotalPages`/`Link`, `search`, 404 `rest_post_invalid_id`).
-- [ ] 1.3 RED R4: escrituras (201 con capacidad, 401/403 sin ella, `PATCH`, `DELETE`, campo no soportado).
-- [ ] 1.4 RED R5: `show_in_rest=false` sin ruta ni entrada en `/wp/v2/types`; `rest_base` inválido sin ruta.
-- [ ] 1.5 RED R6: `wp:items` sólo con ruta real (builtin y dinámico).
-- [ ] 1.6 RED R7: colección/ítem de términos dinámicos y 404 `rest_term_invalid`.
-- [ ] 1.7 RED R8: regresión builtin (nace en verde y debe seguir en verde).
-- [ ] 2.1 GREEN `RouteOrigin`/`RouteEntry` en `routes.rs` con `builtin_index` preservado.
-- [ ] 2.2 GREEN `compiled_routes()` compuesta desde el overlay, con descarte y `tracing::warn!`.
-- [ ] 2.3 GREEN `Matched.entry` y adaptación de los usos de `routes::ROUTES[matched.index]`.
-- [ ] 2.4 GREEN precedencia y atajo `exact_safe` verificado.
-- [ ] 3.1 GREEN `PostType` con `Cow` y builtins equivalentes.
-- [ ] 3.2 GREEN `PostType` dinámico desde `PostTypeArgs` + `supports`.
-- [ ] 3.3 GREEN resolución por `rest_base` (builtin + overlay).
-- [ ] 3.4 GREEN `_links`/paginación por `ty.rest_base` (`read.rs:1306`, `:1929-1948`).
-- [ ] 4.1 GREEN handlers genéricos de colección/ítem para rutas dinámicas.
-- [ ] 4.2 GREEN permissions genéricas de lectura y `context`.
-- [ ] 4.3 GREEN escrituras genéricas (`save.rs`, `post_deletes.rs`) con `capability_type`/`map_meta_cap`.
-- [ ] 4.4 GREEN handlers genéricos de términos.
-- [ ] 4.5 GREEN builtin sin cambios (handlers/permissions/validators).
-- [ ] 5.1 GREEN rama genérica en `route_args` (`params.rs:254`).
-- [ ] 5.2 GREEN `context=edit` sin enumerar patrones (`params.rs:1207-1253`).
-- [ ] 5.3 GREEN validators genéricos.
-- [ ] 5.4 GREEN `discovery::route_items` contra la tabla compuesta.
+- [x] 1.1 RED R1: tabla compuesta (builtin + dinámico, colisión descartada con aviso, `rest_base` inválido sin panic).
+- [x] 1.2 RED R2/R3: colección e ítem de CPT dinámico (campos, `context=view|edit|embed`, `X-WP-Total`/`X-WP-TotalPages`/`Link`, `search`, 404 `rest_post_invalid_id`).
+- [x] 1.3 RED R4: escrituras (201 con capacidad, 401/403 sin ella, `PATCH`, `DELETE`, campo no soportado).
+- [x] 1.4 RED R5: `show_in_rest=false` sin ruta ni entrada en `/wp/v2/types`; `rest_base` inválido sin ruta.
+- [x] 1.5 RED R6: `wp:items` sólo con ruta real (builtin y dinámico).
+- [x] 1.6 RED R7: colección/ítem de términos dinámicos y 404 `rest_term_invalid`.
+- [x] 1.7 RED R8: regresión builtin (nace en verde y debe seguir en verde).
+- [x] 2.1 GREEN `RouteOrigin`/`RouteEntry` en `routes.rs` con `builtin_index` preservado.
+- [x] 2.2 GREEN `compiled_routes()` compuesta desde el overlay, con descarte y `tracing::warn!`.
+- [x] 2.3 GREEN `Matched.entry` y adaptación de los usos de `routes::ROUTES[matched.index]`.
+- [x] 2.4 GREEN precedencia y atajo `exact_safe` verificado.
+- [x] 3.1 GREEN `PostType` con `&'static` + `Box::leak` de arranque y builtins equivalentes.
+- [x] 3.2 GREEN `PostType` dinámico desde `PostTypeArgs` + `supports`.
+- [x] 3.3 GREEN resolución por `rest_base` (builtin + overlay).
+- [x] 3.4 GREEN `_links`/paginación por `ty.rest_base` (`read.rs:1306`, `:1929-1948`).
+- [x] 4.1 GREEN handlers genéricos de colección/ítem para rutas dinámicas.
+- [x] 4.2 GREEN permissions genéricas de lectura y `context`.
+- [x] 4.3 GREEN escrituras genéricas (`save.rs`, `post_deletes.rs`) con `capability_type`/`map_meta_cap`.
+- [x] 4.4 GREEN handlers genéricos de términos.
+- [x] 4.5 GREEN builtin sin cambios (handlers/permissions/validators).
+- [x] 5.1 GREEN rama genérica en `route_args` (`params.rs:254`).
+- [x] 5.2 GREEN `context=edit` sin enumerar patrones (`params.rs:1207-1253`).
+- [x] 5.3 GREEN validators genéricos.
+- [x] 5.4 GREEN `discovery::route_items` contra la tabla compuesta.
 - [x] 6.1 REFACTOR helper único para rutas dinámicas de posts y taxonomías.
 - [x] 6.2 REFACTOR documentar orden `install_content_types` → `compiled_routes` con `debug_assert!` y test de arranque.
 - [x] 6.3 `docs/rest-dynamic-routes.md` (precedencia, colisiones, verificación con `curl`, decisiones y follow-ups).
 - [x] 6.4 `cargo fmt --all --check` y `cargo clippy --workspace --all-features -- -D warnings`.
-- [ ] 7.1 `cargo test --workspace --all-features` 100 % verde sin editar tests existentes.
-- [ ] 7.2 Integración de arranque con el CPT `atareao/podcast` (colección, ítem, escrituras, 404, `_links`).
-- [ ] 7.3 Auditoría `@rust-reviewer` y correcciones.
-- [ ] 7.4 `openspec validate atareao-rest-dynamic-cpt-routes --strict` exit 0.
+- [x] 7.1 `cargo test --workspace --all-features` 100 % verde sin editar tests existentes.
+- [x] 7.2 Integración de arranque con el CPT `atareao/podcast` (colección, ítem, escrituras, 404, `_links`).
+- [ ] 7.3 Auditoría `@rust-reviewer` y correcciones (auditoría T0.14 pasada; pendiente la re-auditoría de cierre).
+- [x] 7.4 `openspec validate atareao-rest-dynamic-cpt-routes --strict` exit 0.
 
 ## 5. Verificación
 

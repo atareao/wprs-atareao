@@ -77,15 +77,15 @@ pub(crate) struct RouteEntry {
 - **Por qué no mantener el índice**: un índice dentro de una tabla compuesta es frágil (el orden cambia al añadir rutas y el índice deja de ser estable entre tests/procesos). **Por qué no una `String` en `Matched`**: `Matched` se copia en el hot path; `&'static` es más barato y ya es el tipo que usan las tablas de handlers.
 - **Alternativa descartada**: mapa `HashMap<&'static str, RouteMetadata>` consultado por petición; añade un lookup por request sin necesidad, porque el índice ya viene resuelto de `match_route`.
 
-### D3 — `PostType` con cadenas propias
+### D3 — `PostType` con `&'static` y `Box::leak` de arranque
 
 `PostType` pasa a:
 
 ```rust
 pub(crate) struct PostType {
-    pub name: Cow<'static, str>,
-    pub rest_base: Cow<'static, str>,
-    pub taxonomies: Cow<'static, [TaxonomyRoute]>, // { name, rest_base }
+    pub name: &'static str,
+    pub rest_base: &'static str,
+    pub taxonomies: &'static [(&'static str, &'static str)], // { name, items route }
     pub hierarchical: bool,
     pub formats: bool,
     pub media: bool,
@@ -97,9 +97,9 @@ pub(crate) struct PostType {
 }
 ```
 
-- Los builtin se envuelven en `static` perezosos (`fn builtin_post_types() -> &'static [PostType]`, inicializado en `OnceLock`) con exactamente los mismos valores que las constantes actuales; la API de `PostType` (`excerpt()`, `custom_fields()`) no cambia.
-- Los dinámicos se derivan de `PostTypeArgs` (que ya construye `install_content_types`) + `PostTypeDef.supports` para `formats`/`author`/`thumbnail`/`comments`/`excerpt`, y `post_type_supports('editor'|'custom-fields')` para el resto. `media`/`synced_pattern` quedan `false` para dinámicos.
-- **Alternativa descartada**: `Box::leak` del struct completo (como hace hoy el overlay con strings). Es más simple, pero deja el tipo como `&'static` y obliga a un segundo camino de código; D3 pide explícitamente cadenas propias. Se documenta el leak como opción de emergencia si `Cow` en `const` resulta problemático.
+- Los builtin siguen siendo `const` con sus `&'static` (exactamente los mismos valores que hoy); la API de `PostType` (`excerpt()`, `custom_fields()`) no cambia.
+- Los dinámicos se derivan de `PostTypeArgs` (que ya construye `install_content_types`) + `PostTypeDef.supports` para `formats`/`author`/`thumbnail`/`comments`/`excerpt`, y `post_type_supports('editor'|'custom-fields')` para el resto. `media`/`synced_pattern` quedan `false` para dinámicos. El struct y su slice de taxonomías se construyen con `Box::leak` una sola vez en la fase B (`dynamic_post_type`, tras `install_content_types`), igual que el overlay: memoria de vida del proceso, cero asignaciones por petición.
+- **Alternativa descartada**: `Cow<'static, str>` en el struct. Parecía la opción "sin leak", pero obliga a un segundo camino de código (builtin prestado, dinámico propio) y a `Cow` en contexto `const`/`static`; el `Box::leak` de arranque mantiene un único tipo `&'static`, el mismo que ya usan `RouteEntry.pattern` y las tablas de handlers.
 
 ### D4 — Handlers/permissions/validators genéricos por `rest_base`
 
@@ -131,7 +131,7 @@ La tabla compuesta se construye en el primer `compiled_routes()` y el overlay es
 | `crates/wprs-rest/src/routes.rs` | `:7-10` `CLIENT_MEDIA_ROUTES`, `:12` `ROUTES` | `RouteEntry`/`RouteOrigin`; `ROUTES` se mantiene como fuente builtin |
 | `crates/wprs-rest/src/lib.rs` | `:634` `Matched`, `:650-667` `CompiledRouteEntry`, `:669-728` `compiled_routes`, `:732` `match_route`, `:834, 860, 976, 1342, 1346, 1350, 1374, 1381, 1399, 1409, 1423, 1437, 1465, 1571, 1604` | tabla compuesta; `matched.entry`; accessor de origen |
 | `crates/wprs-rest/src/handlers.rs` | `:52-107` `Call`/`Handler`, `:213-267` `all`, `:269-330` tablas, `:337-380` permissions, `:446-505` validators | registrar entradas dinámicas; `Call.route` como discriminante |
-| `crates/wprs-rest/src/endpoints/wp_rest_posts_controller/read.rs` | `:39-71` `PostType`, `:1306` link `about`, `:1929-1948` paginación, `:1970-2090` handlers | `Cow`; `post_type_by_rest_base`; handlers genéricos |
+| `crates/wprs-rest/src/endpoints/wp_rest_posts_controller/read.rs` | `:39-71` `PostType`, `:1306` link `about`, `:1929-1948` paginación, `:1970-2090` handlers | `&'static` + `Box::leak` de arranque; `post_type_by_rest_base`; handlers genéricos |
 | `crates/wprs-rest/src/endpoints/wp_rest_posts_controller/save.rs` | `:2543-2566` handlers, `:2575+` permissions, `:2185, 2377, 2415, 2492` resolución `b"post"` | genéricos de escritura; resolución por tipo |
 | `crates/wprs-rest/src/post_deletes.rs` | `:861-880` | DELETE genérico |
 | `crates/wprs-rest/src/params.rs` | `:254` `route_args`, `:482, :528` colecciones, `:641-721` ítems, `:1207-1253` `context=edit` | rama genérica por origen |
@@ -147,7 +147,7 @@ La tabla compuesta se construye en el primer `compiled_routes()` y el overlay es
 - **`OnceLock` y orden de arranque** → `debug_assert!` en `install_content_types` + test «instalar → compilar → enrutar»; documentado en `docs/`.
 - **Byte-compat de builtins** → las entradas builtin conservan su handler y su orden; se añaden tests de regresión (snapshot de respuestas de `/wp/v2/posts`, paginación, `_links`, errores) además de la suite existente sin tocar.
 - **`params.rs` como `match` gigante** → la rama genérica se resuelve por `RouteOrigin` antes del `match`; aun así, la tabla de posts se comparte por referencia para no duplicar 60 líneas.
-- **`Cow` en contexto `const`/`static`** → si el compilador no lo permite, plan B documentado (leak del struct). No cambia el diseño externo.
+- **`Box::leak` en `PostType` dinámico** → se filtra el struct y su slice de taxonomías una vez por tipo y proceso; es el mismo patrón del overlay y no hay asignación por petición. No cambia el diseño externo.
 - **Colisión de `rest_base` silenciosa** → `tracing::warn!` con tipo y `rest_base`; además, si el tipo queda sin ruta, `wp:items` se omite (no se anuncia una ruta inexistente).
 - **Rendimiento** → ninguna compilación por petición; `exact_safe` incluye las colecciones dinámicas (literales) y las dinámicas con id van por la lista de entradas con `literal_prefix`, igual que los ítems builtin.
 

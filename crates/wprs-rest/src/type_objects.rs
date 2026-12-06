@@ -1394,7 +1394,10 @@ pub fn install_content_types(
                 icon: None,
                 taxonomies: leak_slice(names),
                 rest_base: args.rest_base,
-                // Dynamic collection routes are not implemented yet.
+                // The composed route table adds the dynamic collection/item
+                // patterns in `routes::dynamic_entries` (after
+                // `install_content_types`); `route_items` reads them back, so
+                // the stored value stays empty.
                 items_route: "",
             }
         })

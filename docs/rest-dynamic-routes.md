@@ -82,7 +82,7 @@ curl -s 'https://example.test/?rest_route=/wp/v2/types' | jq '.[].rest_base'
 
 - **D1** Tabla compuesta: builtins primero + dinámicas del overlay; colisión o `rest_base` inválido se descarta con `tracing::warn!`, nunca panic.
 - **D2** Identidad por descriptor `RouteEntry`/`RouteOrigin` (`Builtin` | `PostType(name)` | `Taxonomy(name)`), no por índice; `builtin_index` solo marca los builtins.
-- **D3** `PostType` con `Cow<'static, str>`: builtins prestados, dinámicos propios.
+- **D3** `PostType` con `&'static`: los builtins usan sus `const` de siempre y los dinámicos se construyen con `Box::leak` del overlay una sola vez al arranque (memoria de vida del proceso, sin asignaciones por petición).
 - **D4** Handlers builtin intactos; las rutas dinámicas se resuelven por `Call.route`.
 - **D5** `params.rs` usa una rama genérica por `RouteOrigin` sobre la tabla de posts/terms, sin enumerar patrones nuevos.
 - **D6** `discovery::route_items` consulta la tabla compuesta: `wp:items` solo si la ruta existe.
