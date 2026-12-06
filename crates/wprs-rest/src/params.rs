@@ -2068,8 +2068,14 @@ pub(crate) fn validate<C: crate::RestContext>(
                 query.term_objects.push((name, terms, children, and));
             }
             Arg::Terms => {
-                // The term-ID-list branch of the oneOf schema.
-                let items = parse_list_values(value)?;
+                // The term-ID-list branch of the oneOf schema. A JSON body
+                // sends the list as integers; wp_parse_list keeps the array
+                // values as they are.
+                let items: Vec<Value> = match value {
+                    Value::Array(array) => array.iter().map(|(_, item)| item.clone()).collect(),
+                    Value::String(_) | Value::Int(_) => parse_list_values(value)?,
+                    _ => return unsupported("array-valued list arguments"),
+                };
                 if items.iter().any(|item| integer(item).is_none()) {
                     return unsupported("taxonomy filters that are not integer lists");
                 }

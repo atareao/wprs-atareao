@@ -95,6 +95,8 @@ const EDITOR_CAPS: &[&str] = &[
     "delete_posts",
     "edit_published_posts",
     "delete_published_posts",
+    // The editor role holds `manage_categories`; `edit_term` maps to it.
+    "manage_categories",
     "edit_podcasts",
     "edit_others_podcasts",
     "publish_podcasts",
@@ -545,6 +547,63 @@ fn dynamic_rest_routes_serve_plugin_content() {
             404,
             "rest_term_invalid",
         )
+    });
+    checks.check("GET /wp/v2/temas/500?context=edit returns the term", || {
+        let reply = site.request(
+            "GET",
+            b"/wp/v2/temas/500",
+            b"context=edit",
+            None,
+            Some(EDITOR),
+        );
+        expect_status(&reply, 200)?;
+        let body = body_object(&reply)?;
+        if text_field(&body, "name")? != "tema uno" {
+            return Err(format!("unexpected name in {body}"));
+        }
+        Ok(())
+    });
+    checks.check("PATCH /wp/v2/temas/501 renames the term", || {
+        let reply = site.request(
+            "PATCH",
+            b"/wp/v2/temas/501",
+            b"",
+            Some(br#"{"name":"tema dos editado"}"#),
+            Some(EDITOR),
+        );
+        expect_status(&reply, 200)?;
+        let body = body_object(&reply)?;
+        if int_field(&body, "id")? != 501 {
+            return Err(format!("unexpected id in {body}"));
+        }
+        if text_field(&body, "name")? != "tema dos editado" {
+            return Err(format!("name was not updated in {body}"));
+        }
+        Ok(())
+    });
+    checks.check("POST assigns a tema to the new podcast", || {
+        let reply = site.request(
+            "POST",
+            PODCASTS,
+            b"",
+            Some(br#"{"title":"con tema","status":"draft","temas":[500]}"#),
+            Some(EDITOR),
+        );
+        expect_status(&reply, 201)?;
+        let body = body_object(&reply)?;
+        let links = body
+            .get("_links")
+            .ok_or_else(|| format!("missing _links in {body}"))?;
+        let terms = links
+            .get("wp:term")
+            .and_then(|terms| terms.as_array())
+            .ok_or_else(|| format!("missing wp:term link in {body}"))?;
+        let tema = terms
+            .iter()
+            .find(|link| text_field(link, "taxonomy").ok() == Some("tema"))
+            .ok_or_else(|| format!("missing tema term link in {body}"))?;
+        text_field(tema, "href")?;
+        Ok(())
     });
 
     // R4: writes honour the type's capabilities and supported fields. This runs

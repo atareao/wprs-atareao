@@ -394,6 +394,9 @@ pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result
         .collect();
     wprs_auth::capabilities::install_capability_map_with_flags(&pairs)
         .map_err(|error| format!("auth: {error}"))?;
+    let taxonomy_names: Vec<String> = defs.taxonomies.iter().map(|def| def.name.clone()).collect();
+    wprs_auth::capabilities::install_taxonomy_capability_map(&taxonomy_names)
+        .map_err(|error| format!("auth taxonomies: {error}"))?;
     Ok(())
 }
 
