@@ -45,6 +45,7 @@ pub mod context;
 pub mod cpts;
 pub mod meta;
 pub mod meta_boxes;
+pub mod podcast_player;
 pub mod rest_fields;
 pub mod rewrites;
 
