@@ -4,7 +4,7 @@ use crate::{
     Outcome, RestContext, RestError, RestErrorResponse, RestResponse, assoc, dispatch_request,
     list, match_route,
     params::{Invalid, invalid_response, sprintf_l, string_enum_error},
-    require_unhooked, response_to_data, routes, send_allow_header, text, unsupported,
+    require_unhooked, response_to_data, send_allow_header, text, unsupported,
 };
 use wprs_php::{Key, PhpArray, Value};
 
@@ -271,14 +271,14 @@ fn validate<C: RestContext + 'static>(
             .into_response(),
         ));
     };
-    if !allows_batch(routes::ROUTES[matched.index].0) {
+    if !allows_batch(matched.entry.pattern) {
         let mut response = RestErrorResponse {
             code: "rest_batch_not_allowed",
             message: "The requested route does not support batch requests.",
             status: 400,
         }
         .into_response();
-        response.matched_route = Some(matched.index);
+        response.matched_route = Some(matched.entry);
         return Ok(Some(response));
     }
     dispatch_request(

@@ -368,6 +368,13 @@ enum NewCommand {
 /// Must be called exactly once, before serving requests. Invalid definitions
 /// abort startup instead of being silently dropped.
 pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result<(), String> {
+    // PLAN-009 D8: `wprs_rest::compiled_routes()` reads this overlay lazily on
+    // the first request. Installing after that point would serve a table that
+    // never saw the plugin content, so boot order is an invariant.
+    debug_assert!(
+        !wprs_rest::route_table_compiled(),
+        "install_plugin_content must run before the REST route table is compiled"
+    );
     let defs = plugins
         .content_defs()
         .map_err(|error| format!("content definitions: {error}"))?;
@@ -387,6 +394,9 @@ pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result
         .collect();
     wprs_auth::capabilities::install_capability_map_with_flags(&pairs)
         .map_err(|error| format!("auth: {error}"))?;
+    let taxonomy_names: Vec<String> = defs.taxonomies.iter().map(|def| def.name.clone()).collect();
+    wprs_auth::capabilities::install_taxonomy_capability_map(&taxonomy_names)
+        .map_err(|error| format!("auth taxonomies: {error}"))?;
     Ok(())
 }
 

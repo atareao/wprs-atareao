@@ -219,11 +219,14 @@ const TYPE_EMBED: &[(&str, &[&str])] = &[
 ];
 
 /// rest_get_route_for_post_type_items; empty when the type advertises no item
-/// route. Plugin post types are listed in `/wp/v2/types` but their collection
-/// routes are a follow-up, so nothing is announced.
+/// route.
+///
+/// A plugin post type announces its collection route only when the composed
+/// route table really routes it (PLAN-009 D6): a `rest_base` that collides with
+/// a builtin route or that cannot form one leaves the link out.
 pub(crate) fn route_items(ty: &RestType) -> &'static str {
     if crate::type_objects::is_dynamic_post_type(ty.name) {
-        ""
+        crate::dynamic_route_pattern(crate::routes::RouteOrigin::PostType(ty.name)).unwrap_or("")
     } else {
         ty.items_route
     }
@@ -442,8 +445,19 @@ fn prepare_taxonomy<C: RestContext>(
     let mut links = Links::new();
     let href = rest_url(ctx, b"wp/v2/taxonomies")?;
     add_link(&mut links, "collection", href, Vec::new());
-    let href = rest_url(ctx, format!("/wp/v2/{}", tax.rest_base).as_bytes())?;
-    add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    // rest_get_route_for_taxonomy_items: a plugin taxonomy only announces a
+    // collection route the composed table really has (PLAN-009 D6).
+    if crate::type_objects::is_dynamic_taxonomy(tax.name) {
+        if let Some(route) =
+            crate::dynamic_route_pattern(crate::routes::RouteOrigin::Taxonomy(tax.name))
+        {
+            let href = rest_url(ctx, route.as_bytes())?;
+            add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+        }
+    } else {
+        let href = rest_url(ctx, format!("/wp/v2/{}", tax.rest_base).as_bytes())?;
+        add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    }
     finish(ctx, data, links, embed, TAXONOMY_EMBED)
 }
 

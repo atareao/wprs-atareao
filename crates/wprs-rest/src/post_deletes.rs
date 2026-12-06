@@ -853,11 +853,33 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
     Ok(())
 }
 
+/// The overlay's delete handlers, resolving their type from the matched
+/// pattern and reusing the builtin `delete`.
+fn dynamic_delete<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> crate::Outcome {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    delete(ctx, ty, c.matched, c.args)
+}
+
+fn dynamic_delete_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(ty) = crate::posts::post_type_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    posts::write_permission(ctx, ty, c.matched, true)
+}
+
 /// This module's REST handlers (see `crate::handlers`).
 pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handler<C>> {
     use crate::handlers::{DELETABLE, Handler};
     use crate::posts;
-    vec![
+    let mut handlers = vec![
         Handler::new(r"/wp/v2/posts/(?P<id>[\d]+)", DELETABLE, |ctx, c| {
             delete(ctx, &posts::POST, c.matched, c.args)
         }),
@@ -870,14 +892,21 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
         Handler::new(r"/wp/v2/navigation/(?P<id>[\d]+)", DELETABLE, |ctx, c| {
             delete(ctx, &posts::WP_NAVIGATION, c.matched, c.args)
         }),
-    ]
+    ];
+    // The overlay's post types delete through the same path (D4).
+    for route in crate::dynamic_post_type_routes() {
+        if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            handlers.push(Handler::new(route.pattern, DELETABLE, dynamic_delete));
+        }
+    }
+    handlers
 }
 
 /// The permission_callback of each endpoint.
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{DELETABLE, Permission};
     use crate::posts;
-    vec![
+    let mut permissions = vec![
         Permission::new(r"/wp/v2/posts/(?P<id>[\d]+)", DELETABLE, |ctx, c| {
             posts::write_permission(ctx, &posts::POST, c.matched, true)
         }),
@@ -890,5 +919,15 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
         Permission::new(r"/wp/v2/navigation/(?P<id>[\d]+)", DELETABLE, |ctx, c| {
             posts::write_permission(ctx, &posts::WP_NAVIGATION, c.matched, true)
         }),
-    ]
+    ];
+    for route in crate::dynamic_post_type_routes() {
+        if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+            permissions.push(Permission::new(
+                route.pattern,
+                DELETABLE,
+                dynamic_delete_permission,
+            ));
+        }
+    }
+    permissions
 }

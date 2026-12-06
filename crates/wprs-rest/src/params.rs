@@ -250,8 +250,189 @@ const PER_PAGE: (&str, Arg) = (
     },
 );
 
+/// The `<base>_exclude` term filter name of a REST taxonomy, interned once per
+/// base.
+///
+/// The base is borrowed from the type's static taxonomy table, so the joined
+/// name is leaked once and looked up afterwards: no `format!` allocation per
+/// validation (PLAN-009 follow-up).
+fn exclude_name(base: &'static str) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = names.get(base) {
+        return existing;
+    }
+    let leaked = crate::routes::intern(&format!("{base}_exclude"));
+    names.insert(base, leaked);
+    leaked
+}
+
+/// The collection and item arguments WP_REST_Posts_Controller registers, for a
+/// post type installed by the overlay (PLAN-009 D5).
+///
+/// Mirrors the `/wp/v2/posts` and `/wp/v2/pages` rows of [`route_args`],
+/// adjusted by the type's `hierarchical` flag and its `supports`: `author`
+/// follows `author`, the hierarchical `parent`/`menu_order` parameters and the
+/// page `orderby` follow `hierarchical`, `format` follows `post-formats` and
+/// the term filters follow the type's REST taxonomies.
+fn post_type_args(ty: &crate::posts::PostType, item: bool) -> Vec<(&'static str, Arg)> {
+    let mut args = vec![("context", Context)];
+    if item {
+        args.insert(0, ("id", Unported));
+        // Registered when the schema has an excerpt.
+        if ty.excerpt() {
+            args.push((
+                "excerpt_length",
+                Int {
+                    min: None,
+                    max: None,
+                },
+            ));
+        }
+        args.push(("password", Arg::Str));
+        return args;
+    }
+    args.extend([PAGE, PER_PAGE, ("search", Search)]);
+    args.extend([("after", Arg::DateTime), ("modified_after", Arg::DateTime)]);
+    if ty.author {
+        args.extend([("author", IntArray), ("author_exclude", IntArray)]);
+    }
+    args.extend([
+        ("before", Arg::DateTime),
+        ("modified_before", Arg::DateTime),
+    ]);
+    args.extend([("exclude", IntArray), ("include", IntArray)]);
+    if ty.page_attributes {
+        args.push((
+            "menu_order",
+            Int {
+                min: None,
+                max: None,
+            },
+        ));
+    }
+    args.push(("search_semantics", Enum(&["exact"])));
+    args.push((
+        "offset",
+        Int {
+            min: None,
+            max: None,
+        },
+    ));
+    args.push(("order", Enum(&["asc", "desc"])));
+    // WP appends `menu_order` when the type is `page` or supports
+    // `page-attributes`; a dynamic type is never `page`.
+    args.push((
+        "orderby",
+        Enum(if ty.page_attributes {
+            PAGE_ORDERBY
+        } else {
+            POST_ORDERBY
+        }),
+    ));
+    if ty.hierarchical {
+        args.extend([("parent", IntArray), ("parent_exclude", IntArray)]);
+    }
+    args.push((
+        "search_columns",
+        Arg::EnumList(&["post_title", "post_content", "post_excerpt"]),
+    ));
+    args.push(("slug", Arg::Slugs));
+    args.push(("status", Arg::Statuses));
+    let bases: Vec<&'static str> = ty
+        .taxonomies
+        .iter()
+        .filter_map(|(_, route)| route.strip_prefix("/wp/v2/"))
+        .collect();
+    if !bases.is_empty() {
+        args.push(("tax_relation", Enum(&["AND", "OR"])));
+    }
+    for base in bases {
+        args.push((base, Arg::Terms));
+        args.push((exclude_name(base), Arg::Terms));
+    }
+    if ty.formats {
+        args.push(("format", Arg::Formats));
+    }
+    args
+}
+
+/// The collection and item arguments WP_REST_Terms_Controller registers, for a
+/// taxonomy installed by the overlay (PLAN-009 R7).
+///
+/// Mirrors the builtin terms rows of [`route_args`] adjusted by the taxonomy's
+/// `hierarchical` flag, exactly like `get_collection_params`: `offset` for a
+/// non-hierarchical taxonomy, `parent` for a hierarchical one.
+fn term_route_args(hierarchical: bool, item: bool) -> Vec<(&'static str, Arg)> {
+    let mut args = vec![("context", Context)];
+    if item {
+        args.insert(0, ("id", Unported));
+        return args;
+    }
+    let any_int = Int {
+        min: None,
+        max: None,
+    };
+    args.extend([PAGE, PER_PAGE, ("search", Search)]);
+    args.extend([("exclude", IntArray), ("include", IntArray)]);
+    if !hierarchical {
+        args.push(("offset", any_int));
+    }
+    args.push(("order", Enum(&["asc", "desc"])));
+    args.push((
+        "orderby",
+        Enum(&[
+            "id",
+            "include",
+            "name",
+            "slug",
+            "include_slugs",
+            "term_group",
+            "description",
+            "count",
+        ]),
+    ));
+    args.push(("hide_empty", Arg::Bool));
+    if hierarchical {
+        args.push(("parent", any_int));
+    }
+    args.push(("post", PostId));
+    args.push(("slug", Arg::Strings));
+    args
+}
+
 /// Registered GET arguments, in registration order (validation order).
 fn route_args(route: &str) -> Option<Vec<(&'static str, Arg)>> {
+    // The overlay's post types validate with the posts controller's table,
+    // parameterised by the type resolved from the route (PLAN-009 D5).
+    if let Some(ty) = crate::posts::post_type_for_route(route)
+        && matches!(
+            crate::dynamic_route_origin(route),
+            Some(crate::routes::RouteOrigin::PostType(_))
+        )
+    {
+        return Some(post_type_args(
+            ty,
+            route.ends_with(crate::posts::ITEM_SUFFIX),
+        ));
+    }
+    // The overlay's taxonomies use the terms controller's table, parameterised
+    // by the taxonomy resolved from the route (PLAN-009 R7).
+    if matches!(
+        crate::dynamic_route_origin(route),
+        Some(crate::routes::RouteOrigin::Taxonomy(_))
+    ) && let Some(tax) = crate::terms::taxonomy_for_route(route)
+    {
+        return Some(term_route_args(
+            tax.hierarchical,
+            route.ends_with(crate::posts::ITEM_SUFFIX),
+        ));
+    }
     let unported =
         |names: &[&'static str]| names.iter().map(|n| (*n, Unported)).collect::<Vec<_>>();
     if let Some(args) = gated_args(route) {
@@ -1292,6 +1473,16 @@ pub(crate) fn validate<C: crate::RestContext>(
                 {
                     query.edit = true
                 }
+                Value::String(s)
+                    if s == b"edit"
+                        && matches!(
+                            crate::dynamic_route_origin(route),
+                            Some(crate::routes::RouteOrigin::PostType(_))
+                                | Some(crate::routes::RouteOrigin::Taxonomy(_))
+                        ) =>
+                {
+                    query.edit = true
+                }
                 Value::String(s) if s == b"edit" && crate::gated::edit_context(route) => {
                     query.edit = true
                 }
@@ -1896,8 +2087,14 @@ pub(crate) fn validate<C: crate::RestContext>(
                 query.term_objects.push((name, terms, children, and));
             }
             Arg::Terms => {
-                // The term-ID-list branch of the oneOf schema.
-                let items = parse_list_values(value)?;
+                // The term-ID-list branch of the oneOf schema. A JSON body
+                // sends the list as integers; wp_parse_list keeps the array
+                // values as they are.
+                let items: Vec<Value> = match value {
+                    Value::Array(array) => array.iter().map(|(_, item)| item.clone()).collect(),
+                    Value::String(_) | Value::Int(_) => parse_list_values(value)?,
+                    _ => return unsupported("array-valued list arguments"),
+                };
                 if items.iter().any(|item| integer(item).is_none()) {
                     return unsupported("taxonomy filters that are not integer lists");
                 }

@@ -1209,6 +1209,12 @@ pub(crate) fn is_dynamic_post_type(name: &str) -> bool {
     overlay().is_some_and(|extra| extra.post_types.iter().any(|t| t.name == name))
 }
 
+/// Whether `name` was installed from a plugin definition rather than being one
+/// of the compiled-in core taxonomies.
+pub(crate) fn is_dynamic_taxonomy(name: &str) -> bool {
+    overlay().is_some_and(|extra| extra.taxonomies.iter().any(|t| t.name == name))
+}
+
 /// The plugin-contributed registrations installed once at boot.
 struct ExtraTypes {
     /// REST-visible post type registration args, in plugin order.
@@ -1388,7 +1394,10 @@ pub fn install_content_types(
                 icon: None,
                 taxonomies: leak_slice(names),
                 rest_base: args.rest_base,
-                // Dynamic collection routes are not implemented yet.
+                // The composed route table adds the dynamic collection/item
+                // patterns in `routes::dynamic_entries` (after
+                // `install_content_types`); `route_items` reads them back, so
+                // the stored value stays empty.
                 items_route: "",
             }
         })
@@ -1419,6 +1428,25 @@ pub(crate) fn installed_rest_taxonomies()
         Some(extra) => extra.rest_taxonomies.iter(),
         None => [].iter(),
     }
+}
+
+/// The registration args of the installed REST-visible post types, in plugin
+/// order (the builtin ones live in `POST_TYPES`).
+pub(crate) fn installed_post_type_args() -> std::slice::Iter<'static, PostTypeArgs> {
+    match overlay() {
+        Some(extra) => extra.post_types.iter(),
+        None => [].iter(),
+    }
+}
+
+/// Every taxonomy registration, builtin first and then the installed ones, so
+/// a post type can enumerate its object taxonomies in registration order.
+pub(crate) fn all_taxonomy_args() -> impl Iterator<Item = &'static TaxonomyArgs> {
+    let installed: &'static [TaxonomyArgs] = match overlay() {
+        Some(extra) => extra.taxonomies.as_slice(),
+        None => &[],
+    };
+    TAXONOMIES.iter().chain(installed.iter())
 }
 
 /// WP_Taxonomy::set_props: `cap`, merged over the default capabilities.
@@ -1701,14 +1729,14 @@ mod tests {
         );
         assert!(taxonomy_args("tema").is_some());
 
-        // 4. The discovery overlay lists the type but announces no item route:
-        //    the plugin collection routes are a documented follow-up.
+        // 4. The discovery overlay lists the type and announces the collection
+        //    route the composed table really carries (PLAN-009 D6).
         let ty = crate::discovery::types()
             .find(|t| t.name == "tutorial")
             .unwrap();
         assert_eq!(ty.rest_base, "tutorials");
         assert_eq!(ty.items_route, "");
-        assert!(crate::discovery::route_items(ty).is_empty());
+        assert_eq!(crate::discovery::route_items(ty), "/wp/v2/tutorials");
         assert_eq!(ty.taxonomies, ["tema"]);
 
         // 5. show_in_rest = false installs nothing.

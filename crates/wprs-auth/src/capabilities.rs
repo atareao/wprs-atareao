@@ -510,10 +510,13 @@ impl fmt::Display for CapabilityInstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadyInstalled => {
-                write!(f, "dynamic post type capabilities already installed")
+                write!(f, "dynamic capabilities already installed")
             }
             Self::ConflictsWithBuiltin { name } => {
-                write!(f, "post type name conflicts with a core type: {name}")
+                write!(
+                    f,
+                    "content type name conflicts with a built-in type: {name}"
+                )
             }
         }
     }
@@ -710,13 +713,58 @@ pub const TAXONOMIES: &[(&str, [&str; 4])] = &[
         ],
     ),
 ];
+/// Default `cap` of a taxonomy registered without explicit capabilities:
+/// WordPress' `register_taxonomy` fallback.
+const DEFAULT_TAXONOMY_CAPS: [&str; 4] = [
+    "manage_categories",
+    "manage_categories",
+    "manage_categories",
+    "edit_posts",
+];
+
+/// Taxonomy capability maps installed by plugins, in order.
+static EXTRA_TAXONOMIES: OnceLock<Vec<(&'static str, [&'static str; 4])>> = OnceLock::new();
+
+/// Registers the capability map of plugin-declared taxonomies, once per
+/// process.
+///
+/// A `TaxonomyDef` carries no capabilities yet, so every name gets WordPress'
+/// default map. A name that collides with a core taxonomy is rejected. An
+/// empty set still claims the install slot, mirroring
+/// [`install_capability_map_with_flags`].
+pub fn install_taxonomy_capability_map(names: &[String]) -> Result<(), CapabilityInstallError> {
+    if EXTRA_TAXONOMIES.get().is_some() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    for name in names {
+        if TAXONOMIES
+            .iter()
+            .any(|(n, _)| n.as_bytes() == name.as_bytes())
+        {
+            return Err(CapabilityInstallError::ConflictsWithBuiltin { name: name.clone() });
+        }
+    }
+    let caps: Vec<(&'static str, [&'static str; 4])> = names
+        .iter()
+        .map(|name| (leak(name.clone()), DEFAULT_TAXONOMY_CAPS))
+        .collect();
+    if EXTRA_TAXONOMIES.set(caps).is_err() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    Ok(())
+}
+
 /// get_taxonomy( $name ) is not false.
 pub fn taxonomy_registered(name: &[u8]) -> bool {
     taxonomy(name).is_some()
 }
 
 fn taxonomy(name: &[u8]) -> Option<&'static [&'static str; 4]> {
-    TAXONOMIES
+    if let Some((_, caps)) = TAXONOMIES.iter().find(|(n, _)| n.as_bytes() == name) {
+        return Some(caps);
+    }
+    EXTRA_TAXONOMIES
+        .get()?
         .iter()
         .find(|(n, _)| n.as_bytes() == name)
         .map(|(_, caps)| caps)
@@ -2149,6 +2197,30 @@ mod tests {
         assert_eq!(singular.capability_type, "cap");
         assert_eq!(singular.get("edit_posts"), Some("edit_caps"));
         assert!(!singular.map_meta_cap);
+
+        // Taxonomy capabilities: builtin conflicts, one-install semantics and
+        // the WordPress default map.
+        assert_eq!(
+            install_taxonomy_capability_map(&["category".to_string()]),
+            Err(CapabilityInstallError::ConflictsWithBuiltin {
+                name: "category".to_string()
+            })
+        );
+        assert!(!taxonomy_registered(b"tema"));
+        install_taxonomy_capability_map(&["tema".to_string()]).expect("fresh taxonomy install");
+        assert_eq!(
+            taxonomy(b"tema"),
+            Some(&[
+                "manage_categories",
+                "manage_categories",
+                "manage_categories",
+                "edit_posts"
+            ])
+        );
+        assert_eq!(
+            install_taxonomy_capability_map(&["otro".to_string()]),
+            Err(CapabilityInstallError::AlreadyInstalled)
+        );
 
         let mut roles = PhpArray::new();
         crate::roles::populate_roles(&mut roles).expect("populate roles");

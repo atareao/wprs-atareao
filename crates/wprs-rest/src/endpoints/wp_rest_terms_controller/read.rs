@@ -128,6 +128,37 @@ pub(crate) fn by_name(name: &[u8]) -> Option<&'static Taxonomy> {
     .find(|tax| tax.name.as_bytes() == name)
 }
 
+/// The builtin registrations followed by the overlay's REST taxonomies whose
+/// collection route the composed table still carries (PLAN-009 R7).
+///
+/// First match wins, exactly like the composed route table: a `rest_base` a
+/// builtin already routes keeps the builtin taxonomy.
+fn taxonomies_by_rest_base() -> &'static [&'static Taxonomy] {
+    static TABLE: std::sync::OnceLock<Vec<&'static Taxonomy>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut taxonomies: Vec<&'static Taxonomy> =
+            vec![&CATEGORY, &POST_TAG, &WP_PATTERN_CATEGORY, &NAV_MENU];
+        for rest in crate::type_objects::installed_rest_taxonomies() {
+            if taxonomies.iter().any(|tax| tax.rest_base == rest.rest_base) {
+                continue;
+            }
+            let Some(args) = crate::type_objects::taxonomy_args(rest.name) else {
+                continue;
+            };
+            // A `rest_base` that collides or cannot form a route leaves no
+            // origin in the composed table, so it never resolves (D6).
+            let routed = crate::dynamic_taxonomy_routes()
+                .iter()
+                .any(|entry| entry.origin == crate::routes::RouteOrigin::Taxonomy(rest.name));
+            if !routed {
+                continue;
+            }
+            taxonomies.push(dynamic_taxonomy(args));
+        }
+        taxonomies
+    })
+}
+
 pub(crate) fn invalid() -> RestErrorResponse {
     RestErrorResponse {
         code: "rest_term_invalid",
@@ -159,6 +190,63 @@ fn require_term_filters_unhooked<C: RestContext>(
         require_unhooked(ctx, name)?;
     }
     Ok(())
+}
+
+/// Builds and leaks the [`Taxonomy`] of a plugin-registered taxonomy
+/// (PLAN-009 R7, the overlay's process-lifetime leak instead of `Cow`).
+///
+/// - `query_var` is WP_Taxonomy::set_props' default, the taxonomy name for a
+///   public taxonomy (`false` otherwise);
+/// - `object_types` is `rest_get_route_for_post_type_items()` of each
+///   registered object type the composed table routes, in registration order;
+/// - `edit_terms`/`assign_terms` are the taxonomy capabilities.
+fn dynamic_taxonomy(args: &crate::type_objects::TaxonomyArgs) -> &'static Taxonomy {
+    let object_types: Vec<&'static str> = args
+        .types
+        .iter()
+        .filter_map(|name| {
+            if crate::type_objects::is_dynamic_post_type(name) {
+                crate::dynamic_route_pattern(crate::routes::RouteOrigin::PostType(name))
+            } else {
+                let ty = crate::discovery::types().find(|ty| ty.name == *name)?;
+                let route = crate::discovery::route_items(ty);
+                (!route.is_empty()).then_some(route)
+            }
+        })
+        .collect();
+    let caps = crate::type_objects::taxonomy_caps(args);
+    let cap = |name: &str| -> &'static [u8] {
+        caps.iter()
+            .find(|(capability, _)| *capability == name)
+            .map_or(b"".as_slice(), |(_, value)| value.as_bytes())
+    };
+    Box::leak(Box::new(Taxonomy {
+        name: args.name,
+        rest_base: args.rest_base,
+        hierarchical: args.hierarchical,
+        query_var: if args.public { args.name } else { "" },
+        object_types: Box::leak(object_types.into_boxed_slice()),
+        edit_terms: cap("edit_terms"),
+        assign_terms: cap("assign_terms"),
+        menus: false,
+    }))
+}
+
+/// The REST taxonomy a `rest_base` resolves to, builtin or plugin-registered.
+pub(crate) fn taxonomy_for_rest_base(rest_base: &str) -> Option<&'static Taxonomy> {
+    taxonomies_by_rest_base()
+        .iter()
+        .copied()
+        .find(|tax| tax.rest_base == rest_base)
+}
+
+/// The taxonomy a matched pattern dispatches to: `/wp/v2/<rest_base>` or
+/// `/wp/v2/<rest_base>/(?P<id>[\d]+)`. `Call.route` is the key, so a dynamic
+/// route never depends on the constant the builtin handlers pass (PLAN-009 R7).
+pub(crate) fn taxonomy_for_route(route: &str) -> Option<&'static Taxonomy> {
+    let rest = route.strip_prefix("/wp/v2/")?;
+    let rest_base = rest.strip_suffix(crate::posts::ITEM_SUFFIX).unwrap_or(rest);
+    taxonomy_for_rest_base(rest_base)
 }
 
 /// get_term((int) $id, $taxonomy) restricted to the taxonomy.
@@ -948,10 +1036,51 @@ pub(crate) fn get_items<C: RestContext>(
     Ok(Ok(response))
 }
 
+/// No route matched: a dynamic handler whose taxonomy is no longer registered.
+fn dynamic_get_items<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> Outcome {
+    let Some(tax) = taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    get_items(ctx, tax, c.query)
+}
+
+fn dynamic_get_item<C: RestContext + 'static>(
+    ctx: &mut C,
+    c: &crate::handlers::Call<'_>,
+) -> Outcome {
+    let Some(tax) = taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    get_item(ctx, tax, c.matched, c.query)
+}
+
+fn dynamic_items_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(tax) = taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    get_items_permission(ctx, tax, c.query)
+}
+
+fn dynamic_item_permission<C: RestContext>(
+    ctx: &mut C,
+    c: &crate::handlers::Check<'_>,
+) -> crate::handlers::Verdict {
+    let Some(tax) = taxonomy_for_route(c.route) else {
+        return Ok(Err(crate::posts::no_route()));
+    };
+    get_item_permission(ctx, tax, c.matched, c.query)
+}
+
 /// This module's REST handlers (see `crate::handlers`).
 pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handler<C>> {
     use crate::handlers::{Handler, READABLE};
-    vec![
+    let mut handlers = vec![
         Handler::new("/wp/v2/categories", READABLE, |ctx, c| {
             get_items(ctx, &CATEGORY, c.query)
         }),
@@ -978,49 +1107,105 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
             READABLE,
             |ctx, c| get_item(ctx, &WP_PATTERN_CATEGORY, c.matched, c.query),
         ),
-    ]
+    ];
+    // The overlay's taxonomies reuse the same reads, resolving the taxonomy
+    // from the matched pattern; the builtin entries above are untouched (R7).
+    for route in crate::dynamic_taxonomy_routes() {
+        let callback: crate::handlers::Callback<C> =
+            if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+                dynamic_get_item::<C>
+            } else {
+                dynamic_get_items::<C>
+            };
+        handlers.push(Handler::new(route.pattern, READABLE, callback));
+    }
+    handlers
 }
 
 /// The permission_callback of each endpoint.
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{Permission, READABLE};
-    vec![
-        Permission::new("/wp/v2/categories", READABLE, |ctx, c| {
-            get_items_permission(ctx, &CATEGORY, c.query)
-        }),
-        Permission::new(r"/wp/v2/categories/(?P<id>[\d]+)", READABLE, |ctx, c| {
-            get_item_permission(ctx, &CATEGORY, c.matched, c.query)
-        }),
-        Permission::new("/wp/v2/tags", READABLE, |ctx, c| {
-            get_items_permission(ctx, &POST_TAG, c.query)
-        }),
-        Permission::new(r"/wp/v2/tags/(?P<id>[\d]+)", READABLE, |ctx, c| {
-            get_item_permission(ctx, &POST_TAG, c.matched, c.query)
-        }),
-        // WP_REST_Menus_Controller: the terms checks, then read-only access.
-        Permission::new(
-            "/wp/v2/menus",
-            READABLE,
-            |ctx, c| match get_items_permission(ctx, &NAV_MENU, c.query)? {
-                Ok(()) => check_menu_read_access(ctx),
-                denied => Ok(denied),
-            },
-        ),
-        Permission::new(
-            r"/wp/v2/menus/(?P<id>[\d]+)",
-            READABLE,
-            |ctx, c| match get_item_permission(ctx, &NAV_MENU, c.matched, c.query)? {
-                Ok(()) => check_menu_read_access(ctx),
-                denied => Ok(denied),
-            },
-        ),
-        Permission::new("/wp/v2/wp_pattern_category", READABLE, |ctx, c| {
-            get_items_permission(ctx, &WP_PATTERN_CATEGORY, c.query)
-        }),
-        Permission::new(
-            r"/wp/v2/wp_pattern_category/(?P<id>[\d]+)",
-            READABLE,
-            |ctx, c| get_item_permission(ctx, &WP_PATTERN_CATEGORY, c.matched, c.query),
-        ),
-    ]
+    let mut permissions =
+        vec![
+            Permission::new("/wp/v2/categories", READABLE, |ctx, c| {
+                get_items_permission(ctx, &CATEGORY, c.query)
+            }),
+            Permission::new(r"/wp/v2/categories/(?P<id>[\d]+)", READABLE, |ctx, c| {
+                get_item_permission(ctx, &CATEGORY, c.matched, c.query)
+            }),
+            Permission::new("/wp/v2/tags", READABLE, |ctx, c| {
+                get_items_permission(ctx, &POST_TAG, c.query)
+            }),
+            Permission::new(r"/wp/v2/tags/(?P<id>[\d]+)", READABLE, |ctx, c| {
+                get_item_permission(ctx, &POST_TAG, c.matched, c.query)
+            }),
+            // WP_REST_Menus_Controller: the terms checks, then read-only access.
+            Permission::new(
+                "/wp/v2/menus",
+                READABLE,
+                |ctx, c| match get_items_permission(ctx, &NAV_MENU, c.query)? {
+                    Ok(()) => check_menu_read_access(ctx),
+                    denied => Ok(denied),
+                },
+            ),
+            Permission::new(r"/wp/v2/menus/(?P<id>[\d]+)", READABLE, |ctx, c| {
+                match get_item_permission(ctx, &NAV_MENU, c.matched, c.query)? {
+                    Ok(()) => check_menu_read_access(ctx),
+                    denied => Ok(denied),
+                }
+            }),
+            Permission::new("/wp/v2/wp_pattern_category", READABLE, |ctx, c| {
+                get_items_permission(ctx, &WP_PATTERN_CATEGORY, c.query)
+            }),
+            Permission::new(
+                r"/wp/v2/wp_pattern_category/(?P<id>[\d]+)",
+                READABLE,
+                |ctx, c| get_item_permission(ctx, &WP_PATTERN_CATEGORY, c.matched, c.query),
+            ),
+        ];
+    for route in crate::dynamic_taxonomy_routes() {
+        let callback: crate::handlers::PermissionCallback<C> =
+            if route.pattern.ends_with(crate::posts::ITEM_SUFFIX) {
+                dynamic_item_permission::<C>
+            } else {
+                dynamic_items_permission::<C>
+            };
+        permissions.push(Permission::new(route.pattern, READABLE, callback));
+    }
+    permissions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_taxonomies_resolve_by_rest_base() {
+        for (rest_base, name) in [
+            ("categories", "category"),
+            ("tags", "post_tag"),
+            ("menus", "nav_menu"),
+            ("wp_pattern_category", "wp_pattern_category"),
+        ] {
+            let tax = taxonomy_for_rest_base(rest_base).expect("a builtin taxonomy");
+            assert_eq!(tax.name, name);
+        }
+    }
+
+    #[test]
+    fn builtin_term_routes_resolve_to_their_taxonomy() {
+        for (route, name) in [
+            ("/wp/v2/categories", "category"),
+            (r"/wp/v2/categories/(?P<id>[\d]+)", "category"),
+            ("/wp/v2/tags", "post_tag"),
+        ] {
+            let tax = taxonomy_for_route(route).expect("a builtin term route");
+            assert_eq!(tax.name, name);
+        }
+    }
+
+    #[test]
+    fn routes_outside_wp_v2_do_not_resolve() {
+        assert!(taxonomy_for_route("/post").is_none());
+    }
 }
