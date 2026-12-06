@@ -37,23 +37,23 @@ Entregar el bloque `atareao/timestamp-helper` (conversión de timestamp a unix/I
 
 ### PR único: `feature/atareao-timestamp-helper`
 
-- [ ] 1.1 RED `timestamp.test.cjs` (vectores `humanize` + formatos absolutos + TZ inválida).
-- [ ] 1.2 RED unitarios `timestamp_helper.rs` (parseo basura, pre-1970, fraccionario, saturación, escapado, TZ Madrid).
-- [ ] 1.3 RED `tests/timestamp_assets.rs` (manifiesto, 4 handles/scope/orden, MIME).
-- [ ] 1.4 CLI: tests nuevos fallan; resto verde.
-- [ ] 2.1 GREEN `timestamp.js`.
-- [ ] 2.2 GREEN `src/timestamp_helper.rs`.
-- [ ] 2.3 GREEN `block.json`.
-- [ ] 2.4 GREEN registro en `lib.rs` + `Cargo.toml`.
-- [ ] 2.5 GREEN `index.js`, `view.js`, `editor.css`, `style.css`.
-- [ ] 3.1 `cargo fmt --all --check` + `cargo clippy --workspace --all-targets -- -D warnings`.
-- [ ] 3.2 `node --test blocks/timestamp-helper/*.test.cjs` en verde.
-- [ ] 3.3 Auditoría `@rust-reviewer` y `@react-reviewer`; corregir hallazgos.
-- [ ] 3.4 `cargo test --workspace --all-features` 100% verde.
-- [ ] 4.1 `docs/timestamp-helper-block.md`.
-- [ ] 4.2 Marcar T3.11–T3.13 en `openspec/changes/atareao-migration/tasks.md`.
-- [ ] 4.3 `openspec validate atareao-timestamp-helper --strict` + archivar el change.
-- [ ] 4.4 Commits gitmoji, PR a `development`, cerrar issue #22, actualizar `HANDOFF.md`.
+- [x] 1.1 RED `timestamp.test.cjs` (vectores `humanize` + formatos absolutos + TZ inválida).
+- [x] 1.2 RED unitarios `timestamp_helper.rs` (parseo basura, pre-1970, fraccionario, saturación, escapado, TZ Madrid).
+- [x] 1.3 RED `tests/timestamp_assets.rs` (manifiesto, 4 handles/scope/orden, MIME).
+- [x] 1.4 CLI: tests nuevos fallan; resto verde.
+- [x] 2.1 GREEN `timestamp.js`.
+- [x] 2.2 GREEN `src/timestamp_helper.rs`.
+- [x] 2.3 GREEN `block.json`.
+- [x] 2.4 GREEN registro en `lib.rs` + `Cargo.toml`.
+- [x] 2.5 GREEN `index.js`, `view.js`, `editor.css`, `style.css`.
+- [x] 3.1 `cargo fmt --all --check` + `cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] 3.2 `node --test blocks/timestamp-helper/*.test.cjs` en verde.
+- [x] 3.3 Auditoría `@rust-reviewer` y `@react-reviewer`; corregir hallazgos.
+- [x] 3.4 `cargo test --workspace --all-features` 100% verde.
+- [x] 4.1 `docs/timestamp-helper-block.md`.
+- [x] 4.2 Marcar T3.11–T3.13 en `openspec/changes/atareao-migration/tasks.md`.
+- [x] 4.3 `openspec validate atareao-timestamp-helper --strict` + archivar el change.
+- [x] 4.4 Commits gitmoji, PR a `development`, cerrar issue #22, actualizar `HANDOFF.md`.
 
 ## 5. Verificación
 
