@@ -1,0 +1,215 @@
+/**
+ * Bloque Contact Form — estilos (front + editor).
+ *
+ * Acotados a `.wp-block-atareao-contact-form` (la clase va en el propio
+ * `<form>` que emite el SSR en Rust, `src/contact_form.rs`) para no filtrarse
+ * al tema. Clases reales del SSR:
+ *
+ *   .atareao-contact-field    envoltorio de cada campo (label + control)
+ *   .atareao-contact-hint     texto de ayuda (`aria-describedby`)
+ *   .atareao-contact-error    contenedor de error (`role="alert"`)
+ *   .atareao-contact-submit   botón de envío
+ *   .atareao-contact-success  mensaje de éxito (puede ir SIN el wrapper)
+ *
+ * La previsualización del editor usa exactamente estas clases, así que editor
+ * y front se ven igual (WYSIWYG).
+ *
+ * Tokens propios con valores fijos: el formulario puede ir dentro de cualquier
+ * tema. Los controles nativos siguen el esquema claro y, en
+ * `prefers-color-scheme: dark`, se ajustan sin JavaScript.
+ */
+
+.wp-block-atareao-contact-form {
+    --atareao-cf-bg: #f5f6f7;
+    --atareao-cf-fg: #1f2328;
+    --atareao-cf-muted: #5b6470;
+    --atareao-cf-border: #d8dbe0;
+    --atareao-cf-field-bg: #ffffff;
+    --atareao-cf-accent: #2271b1;
+    --atareao-cf-accent-fg: #ffffff;
+    --atareao-cf-error: #b32d2e;
+    --atareao-cf-radius: 8px;
+    --atareao-cf-gap: 0.75rem;
+
+    box-sizing: border-box;
+    margin: 0;
+    padding: var(--atareao-cf-gap);
+    border: 1px solid var(--atareao-cf-border);
+    border-radius: var(--atareao-cf-radius);
+    background: var(--atareao-cf-bg);
+    color: var(--atareao-cf-fg);
+    color-scheme: light;
+}
+
+.wp-block-atareao-contact-form *,
+.wp-block-atareao-contact-form *::before,
+.wp-block-atareao-contact-form *::after {
+    box-sizing: inherit;
+}
+
+@media (prefers-color-scheme: dark) {
+    .wp-block-atareao-contact-form {
+        --atareao-cf-bg: #1d2327;
+        --atareao-cf-fg: #f0f0f1;
+        --atareao-cf-muted: #a7aaad;
+        --atareao-cf-border: #3c434a;
+        --atareao-cf-field-bg: #2c3338;
+        --atareao-cf-accent: #72aee6;
+        --atareao-cf-accent-fg: #1d2327;
+        --atareao-cf-error: #f86368;
+
+        color-scheme: dark;
+    }
+}
+
+/* Campos. */
+.wp-block-atareao-contact-form .atareao-contact-field {
+    margin: 0 0 var(--atareao-cf-gap);
+}
+
+.wp-block-atareao-contact-form .atareao-contact-field:last-of-type {
+    margin-bottom: 0;
+}
+
+/* Etiquetas. */
+.wp-block-atareao-contact-form label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+/* Controles. */
+.wp-block-atareao-contact-form input[type="text"],
+.wp-block-atareao-contact-form input[type="email"],
+.wp-block-atareao-contact-form textarea {
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--atareao-cf-border);
+    border-radius: 6px;
+    background: var(--atareao-cf-field-bg);
+    color: inherit;
+    font: inherit;
+    line-height: 1.5;
+}
+
+.wp-block-atareao-contact-form textarea {
+    min-height: 8rem;
+    resize: vertical;
+}
+
+.wp-block-atareao-contact-form input[type="text"]:focus-visible,
+.wp-block-atareao-contact-form input[type="email"]:focus-visible,
+.wp-block-atareao-contact-form textarea:focus-visible {
+    outline: 2px solid var(--atareao-cf-accent);
+    outline-offset: 1px;
+    border-color: var(--atareao-cf-accent);
+}
+
+/* Texto de ayuda (destino de `aria-describedby`). */
+.wp-block-atareao-contact-form .atareao-contact-hint {
+    margin: 0.35rem 0 0;
+    font-size: 0.85rem;
+    color: var(--atareao-cf-muted);
+}
+
+/* Botón de envío. */
+.wp-block-atareao-contact-form .atareao-contact-actions {
+    margin: 0;
+}
+
+.wp-block-atareao-contact-form .atareao-contact-submit {
+    display: inline-block;
+    margin: var(--atareao-cf-gap) 0 0;
+    padding: 0.6rem 1.2rem;
+    border: 1px solid var(--atareao-cf-accent);
+    border-radius: 6px;
+    background: var(--atareao-cf-accent);
+    color: var(--atareao-cf-accent-fg);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.wp-block-atareao-contact-form .atareao-contact-submit:hover {
+    filter: brightness(1.08);
+}
+
+.wp-block-atareao-contact-form .atareao-contact-submit:focus-visible {
+    outline: 2px solid var(--atareao-cf-fg);
+    outline-offset: 2px;
+}
+
+.wp-block-atareao-contact-form .atareao-contact-submit:disabled {
+    cursor: default;
+    opacity: 0.75;
+    filter: none;
+}
+
+/* Error visible (`role="alert"`). Dentro del form, hereda los tokens. */
+.wp-block-atareao-contact-form .atareao-contact-error,
+.wp-block-atareao-contact-form [role="alert"] {
+    margin: 0 0 var(--atareao-cf-gap);
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--atareao-cf-error);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--atareao-cf-error) 12%, transparent);
+    color: var(--atareao-cf-error);
+    font-weight: 600;
+}
+
+/* El error también puede aparecer suelto: no exigimos ancestro. */
+.atareao-contact-error {
+    margin: 0 0 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid #b32d2e;
+    border-radius: 6px;
+    background: color-mix(in srgb, #b32d2e 12%, transparent);
+    color: #b32d2e;
+    font-weight: 600;
+}
+
+/*
+ * Mensaje de éxito. El SSR puede emitirlo SIN el wrapper
+ * `.wp-block-atareao-contact-form`, así que se estiliza por su propia clase,
+ * sin ancestro y con valores literales (no hay tokens que heredar).
+ */
+.atareao-contact-success {
+    box-sizing: border-box;
+    margin: 0 0 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid #1a7f37;
+    border-radius: 8px;
+    background: color-mix(in srgb, #1a7f37 12%, transparent);
+    color: #1a7f37;
+    font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+    .atareao-contact-error {
+        border-color: #f86368;
+        background: color-mix(in srgb, #f86368 18%, transparent);
+        color: #f86368;
+    }
+
+    .atareao-contact-success {
+        border-color: #56d364;
+        background: color-mix(in srgb, #56d364 16%, transparent);
+        color: #56d364;
+    }
+}
+
+/* Móvil: el botón ocupa toda la línea. */
+@media (max-width: 480px) {
+    .wp-block-atareao-contact-form {
+        padding: 0.65rem;
+    }
+
+    .wp-block-atareao-contact-form .atareao-contact-submit {
+        display: block;
+        width: 100%;
+        text-align: center;
+    }
+}

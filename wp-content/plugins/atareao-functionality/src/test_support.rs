@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use wprs_sdk::cache::ObjectCache;
 use wprs_sdk::core_formatting::{
     entities::EntityTables,
@@ -23,7 +24,8 @@ use wprs_sdk::core_hooks::{HookContext, Hooks};
 use wprs_sdk::core_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
 use wprs_sdk::php::Value;
 use wprs_sdk::{
-    ExtensionContext, ExtensionRegistry, HostPostQuery, HostPostSummary, PluginHost, SharedStateMap,
+    ExtensionContext, ExtensionRegistry, HostPostQuery, HostPostSummary, HostRequest, HostResponse,
+    PluginHost, SharedStateMap,
 };
 
 /// A published post stored in the mock database.
@@ -80,6 +82,8 @@ pub(crate) struct TestCtx {
     writes: Vec<(i64, String, String)>,
     fail_option_writes: bool,
     autoload_writes: Vec<(String, String)>,
+    request: HostRequest,
+    response: Option<HostResponse>,
 }
 
 impl TestCtx {
@@ -107,7 +111,19 @@ impl TestCtx {
             writes: Vec::new(),
             fail_option_writes: false,
             autoload_writes: Vec::new(),
+            request: HostRequest::default(),
+            response: None,
         }
+    }
+
+    /// Set the request returned by `host_request` (public form endpoints).
+    pub(crate) fn set_request(&mut self, request: HostRequest) {
+        self.request = request;
+    }
+
+    /// Response queued through `host_set_response`, if any.
+    pub(crate) fn response(&self) -> Option<&HostResponse> {
+        self.response.as_ref()
     }
 
     /// Insert a post into the mock database.
@@ -414,6 +430,15 @@ impl PluginHost for TestCtx {
         list.truncate(limit);
         list
     }
+    fn host_request(&mut self) -> HostRequest {
+        self.request.clone()
+    }
+    fn host_set_response(&mut self, response: HostResponse) {
+        // The runtime keeps the first valid response for the request.
+        if self.response.is_none() {
+            self.response = Some(response);
+        }
+    }
     fn host_redirect(&mut self, url: &str, status: u16) {
         // WordPress keeps the first pending redirect for the request.
         if self.redirect.is_none() && !url.is_empty() && (300..=399).contains(&status) {
@@ -517,4 +542,92 @@ impl wprs_http_client::HttpContext for TestCtx {
     fn temp_dir(&self) -> PathBuf {
         PathBuf::from("/tmp")
     }
+}
+
+// ---------------------------------------------------------------------------
+// Mock de `pre_http_request`
+// ---------------------------------------------------------------------------
+
+/// Petición HTTP capturada por [`mock_http`].
+///
+/// `wprs-http-client` no expone el cuerpo a `pre_http_request`, así que el
+/// contrato del payload se ancla con tests del constructor correspondiente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CapturedRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Texto de un valor PHP no escalar.
+pub(crate) fn php_value_str(value: &Value) -> String {
+    String::from_utf8_lossy(&value.to_string_bytes()).into_owned()
+}
+
+/// Respuesta falsa con la forma que devuelve `pre_http_request`.
+pub(crate) fn http_response_value(status: u16, body: &str) -> Value {
+    let mut arr = wprs_php::PhpArray::new();
+    arr.insert(
+        wprs_php::Key::from_bytes(b"body".to_vec()),
+        Value::String(body.as_bytes().to_vec()),
+    );
+    let mut resp = wprs_php::PhpArray::new();
+    resp.insert(
+        wprs_php::Key::from_bytes(b"code".to_vec()),
+        Value::Int(i64::from(status)),
+    );
+    resp.insert(
+        wprs_php::Key::from_bytes(b"message".to_vec()),
+        Value::String(b"OK".to_vec()),
+    );
+    arr.insert(
+        wprs_php::Key::from_bytes(b"response".to_vec()),
+        Value::Array(resp),
+    );
+    Value::Array(arr)
+}
+
+/// Instala un `pre_http_request` que captura la petición y responde con
+/// `responses` en orden (la última se repite).
+pub(crate) fn mock_http(
+    cx: &mut TestCtx,
+    responses: Vec<Value>,
+) -> Arc<Mutex<Vec<CapturedRequest>>> {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    let responses = Arc::new(responses);
+    wprs_sdk::hooks::add_filter_dynamic(cx, "pre_http_request", 10, 3, move |_cx, args| {
+        let url = args.get(2).map(php_value_str).unwrap_or_default();
+        let Some(Value::Array(parsed)) = args.get(1) else {
+            return http_response_value(500, "no args");
+        };
+        let method = parsed
+            .get_bytes(b"method")
+            .map(php_value_str)
+            .unwrap_or_default();
+        let mut headers = Vec::new();
+        if let Some(Value::Array(raw)) = parsed.get_bytes(b"headers") {
+            for (key, value) in raw.iter() {
+                if let wprs_php::Key::String(name) = key {
+                    headers.push((
+                        String::from_utf8_lossy(name).into_owned(),
+                        php_value_str(value),
+                    ));
+                }
+            }
+        }
+        if let Ok(mut guard) = sink.lock() {
+            guard.push(CapturedRequest {
+                method,
+                url,
+                headers,
+            });
+        }
+        let index = sink.lock().map(|guard| guard.len() - 1).unwrap_or(0);
+        responses
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| responses.last().cloned().unwrap_or(Value::Null))
+    });
+    captured
 }

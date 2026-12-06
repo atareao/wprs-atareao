@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "atareao/contact-form",
+  "title": "Contact Form",
+  "category": "widgets",
+  "icon": "email",
+  "description": "Formulario de contacto que entrega el mensaje a una sala de Matrix",
+  "keywords": ["contact", "contacto", "form", "matrix"],
+  "version": "1.0.0",
+  "textdomain": "atareao-functionality",
+  "supports": {
+    "html": false,
+    "anchor": true,
+    "align": ["wide", "full"]
+  },
+  "attributes": {
+    "nameLabel": { "type": "string", "default": "Nombre" },
+    "emailLabel": { "type": "string", "default": "Correo electrónico" },
+    "subjectLabel": { "type": "string", "default": "Asunto" },
+    "messageLabel": { "type": "string", "default": "Mensaje" },
+    "submitLabel": { "type": "string", "default": "Enviar" },
+    "requireSubject": { "type": "boolean", "default": true }
+  },
+  "editorScript": "file:./index.js",
+  "editorStyle": "file:./editor.css",
+  "style": "file:./style.css"
+}
