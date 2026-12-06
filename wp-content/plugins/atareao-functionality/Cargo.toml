@@ -16,6 +16,13 @@ text_domain = "atareao-functionality"
 sdk_version = "1.0.0"
 
 [dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+wprs-options = { path = "../../../crates/wprs-options" }
+wprs-php = { path = "../../../crates/wprs-php" }
+wprs-http-client = { path = "../../../crates/wprs-http-client" }
 wprs-plugin-cf = { path = "../wprs-cf" }
 wprs-plugin-security = { path = "../wprs-security" }
 wprs-sdk = { path = "../../../crates/wprs-sdk" }

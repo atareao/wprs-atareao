@@ -45,6 +45,7 @@ pub mod context;
 pub mod cpts;
 pub mod meta;
 pub mod meta_boxes;
+pub mod opengist;
 pub mod podcast_player;
 pub mod rest_fields;
 pub mod rewrites;
@@ -94,6 +95,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         rewrites::register(cx);
         meta_boxes::register(cx);
         rest_fields::register(cx);
+        opengist::register_opengist_render_callback(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
