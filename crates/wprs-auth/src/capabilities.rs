@@ -575,23 +575,41 @@ fn dynamic_post_type(singular: String, plural: String, map_meta_cap: bool) -> Po
 /// both `name` and `singular`, because `map_meta_cap` looks it up by post type
 /// name while `capability_type` only names the bases. Strings are leaked once
 /// at install to keep [`PostTypeCaps`] `'static`.
+///
+/// A CPT that reuses a builtin capability type (e.g. `("post", "posts")`) is
+/// not a conflict: it gets no caps of its own and resolves to the builtin set
+/// under its registered name. Only a post type *name* may not shadow a builtin.
 pub fn install_capability_map_with_flags(
     types: &[(String, String, String, bool)],
 ) -> Result<(), CapabilityInstallError> {
     if EXTRA.get().is_some() {
         return Err(CapabilityInstallError::AlreadyInstalled);
     }
-    for (name, singular, plural, _) in types {
-        for candidate in [name, singular, plural] {
-            if POST_TYPES.iter().any(|t| t.name == candidate) {
-                return Err(CapabilityInstallError::ConflictsWithBuiltin {
-                    name: candidate.clone(),
-                });
-            }
+    for (name, ..) in types {
+        if POST_TYPES
+            .iter()
+            .any(|t| t.name.as_bytes() == name.as_bytes())
+        {
+            return Err(CapabilityInstallError::ConflictsWithBuiltin { name: name.clone() });
         }
     }
     let mut caps = Vec::new();
     for (name, singular, plural, map_meta_cap) in types {
+        // Reusing a builtin capability type yields no new caps: the post type
+        // resolves to the builtin set under its own name, and no entry is added
+        // under `singular` so the builtin one is not shadowed. When the base
+        // `singular` is builtin the builtin's whole table is reused (faithful to
+        // WP for `('post', 'posts')`); a diverging `plural` is deliberately not
+        // supported, so it is ignored here.
+        if let Some(builtin) = POST_TYPES.iter().find(|t| t.name == singular.as_str()) {
+            caps.push(PostTypeCaps {
+                name: leak(name.clone()),
+                map_meta_cap: *map_meta_cap,
+                capability_type: builtin.capability_type,
+                cap: builtin.cap,
+            });
+            continue;
+        }
         let entry = dynamic_post_type(singular.clone(), plural.clone(), *map_meta_cap);
         if name == singular {
             caps.push(entry);
@@ -608,8 +626,12 @@ pub fn install_capability_map_with_flags(
     if EXTRA.set(caps).is_err() {
         return Err(CapabilityInstallError::AlreadyInstalled);
     }
+    // Only genuinely new capability bases get role grants: a CPT reusing a
+    // builtin base (`singular` in `POST_TYPES`) adds no caps, and WP leaves the
+    // builtin roles untouched, so it must not appear here.
     let pairs: Vec<(String, String)> = types
         .iter()
+        .filter(|(_, singular, _, _)| !POST_TYPES.iter().any(|t| t.name == singular.as_str()))
         .map(|(_, singular, plural, _)| (singular.clone(), plural.clone()))
         .collect();
     let _ = EXTRA_PAIRS.set(pairs);
@@ -2150,6 +2172,20 @@ mod tests {
                 "caps".to_string(),
                 false,
             ),
+            // A CPT that reuses the builtin `post` capability type.
+            (
+                "software".to_string(),
+                "post".to_string(),
+                "posts".to_string(),
+                false,
+            ),
+            // Same reuse with `map_meta_cap = true`.
+            (
+                "aplicacion".to_string(),
+                "post".to_string(),
+                "posts".to_string(),
+                true,
+            ),
         ])
         .expect("fresh install");
 
@@ -2197,6 +2233,17 @@ mod tests {
         assert_eq!(singular.capability_type, "cap");
         assert_eq!(singular.get("edit_posts"), Some("edit_caps"));
         assert!(!singular.map_meta_cap);
+
+        // Reusing the builtin `post` capability type creates no new caps: the
+        // entry is keyed by the CPT name and points at the builtin set.
+        let software = post_type(b"software").expect("reused builtin caps entry");
+        assert_eq!(software.capability_type, "post");
+        assert_eq!(software.get("edit_posts"), Some("edit_posts"));
+        assert!(!software.map_meta_cap);
+        let aplicacion = post_type(b"aplicacion").expect("reused builtin caps with meta map");
+        assert_eq!(aplicacion.capability_type, "post");
+        assert_eq!(aplicacion.get("edit_posts"), Some("edit_posts"));
+        assert!(aplicacion.map_meta_cap);
 
         // Taxonomy capabilities: builtin conflicts, one-install semantics and
         // the WordPress default map.
