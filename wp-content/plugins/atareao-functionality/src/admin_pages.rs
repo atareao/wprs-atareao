@@ -4,6 +4,8 @@
 //! Each page is gated by `manage_options` capability and protected by CSRF nonces.
 
 use crate::AtareaoContext;
+use crate::integrations::matrix::{MatrixConfig, load_config, save_config};
+use crate::integrations::settings::decode_settings;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use wprs_php::Value as PhpValue;
@@ -15,8 +17,6 @@ use wprs_sdk::{
 pub const MATRIX_PAGE_SLUG: &str = "atareao-matrix";
 /// Matrix CSRF nonce action.
 pub const MATRIX_NONCE_ACTION: &str = "atareao_matrix_manage";
-/// Matrix option key in `wp_options`.
-const MATRIX_OPTION_KEY: &str = "atareao_matrix_settings";
 
 /// PocketID settings page slug (`/wp-admin/admin.php?page=atareao-pocketid`).
 pub const POCKETID_PAGE_SLUG: &str = "atareao-pocketid";
@@ -86,16 +86,6 @@ pub fn register<C: AtareaoContext + 'static>(cx: &mut C) {
     );
 }
 
-/// Matrix settings structure stored as JSON in `wp_options`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct MatrixSettings {
-    homeserver: String,
-    room_id: String,
-    access_token: String,
-    template: String,
-}
-
 /// PocketID settings structure stored as JSON in `wp_options`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,70 +108,23 @@ struct MastodonSettings {
     auto_toot: bool,
 }
 
-/// Decode a settings struct stored as JSON in `wp_options`.
-///
-/// The value normally arrives as the stored string, but an import or a
-/// migration can leave it already decoded by [`wprs_options::get`] into a PHP
-/// array/object. Both shapes are re-encoded to JSON before deserializing so a
-/// decoded row never silently falls back to defaults. Any parse failure keeps
-/// the page usable with defaults and logs a warning. Absent options (the
-/// `get` fallback `false`) decode to defaults without noise.
-fn decode_settings<T>(key: &str, value: PhpValue) -> T
-where
-    T: serde::de::DeserializeOwned + Default,
-{
-    let json = match &value {
-        PhpValue::String(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
-        PhpValue::Array(_) | PhpValue::Object { .. } => wprs_php::encode_stored(&value)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok()),
-        PhpValue::Null | PhpValue::Bool(_) | PhpValue::Int(_) | PhpValue::Float(_) => {
-            return T::default();
-        }
-    };
-    let Some(json) = json else {
-        tracing::warn!(
-            option = key,
-            "atareao settings value is not valid UTF-8 JSON"
-        );
-        return T::default();
-    };
-    match serde_json::from_str(&json) {
-        Ok(settings) => settings,
-        Err(err) => {
-            tracing::warn!(option = key, error = %err, "corrupt atareao settings; using defaults");
-            T::default()
-        }
-    }
-}
-
-/// Load Matrix settings from `wp_options`.
-fn load_matrix_settings<C: AtareaoContext>(cx: &mut C) -> MatrixSettings {
-    match wprs_options::get(cx, MATRIX_OPTION_KEY, None) {
-        Ok(value) => decode_settings(MATRIX_OPTION_KEY, value),
-        Err(err) => {
-            tracing::warn!(option = MATRIX_OPTION_KEY, error = %err, "cannot read Matrix settings");
-            MatrixSettings::default()
-        }
-    }
+/// Load Matrix settings from `wp_options` (fuente única: [`MatrixConfig`]).
+fn load_matrix_settings<C: AtareaoContext>(cx: &mut C) -> MatrixConfig {
+    load_config(cx)
 }
 
 /// Save Matrix settings to `wp_options` (autoload disabled: it holds a token).
 fn save_matrix_settings<C: AtareaoContext>(
     cx: &mut C,
-    settings: &MatrixSettings,
+    settings: &MatrixConfig,
 ) -> Result<(), String> {
-    let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-    let value = PhpValue::String(json.into_bytes());
-    wprs_options::update(cx, MATRIX_OPTION_KEY, value, &PhpValue::Bool(false))
-        .map_err(|e| e.to_string())
-        .map(|_| ())
+    save_config(cx, settings)
 }
 
 /// Render Matrix settings page.
 fn render_matrix_page<C: AtareaoContext>(
     cx: &mut C,
-    settings: &MatrixSettings,
+    settings: &MatrixConfig,
     notice: Option<&str>,
     error: Option<&str>,
 ) -> String {
@@ -556,7 +499,7 @@ fn handle_matrix_page<C: AtareaoContext>(cx: &mut C, req: &AdminPageRequest) -> 
         }
 
         // Parse settings from POST
-        let settings = MatrixSettings {
+        let settings = MatrixConfig {
             homeserver: req
                 .post_str("atareao_matrix_homeserver")
                 .unwrap_or_default(),
@@ -795,6 +738,7 @@ fn esc(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::matrix::MATRIX_OPTION_KEY;
     use crate::test_support::TestCtx;
     use wprs_php::{Key, PhpArray, Value};
     use wprs_sdk::{AdminPageRequest, AdminPageResponse, ExtensionContext};

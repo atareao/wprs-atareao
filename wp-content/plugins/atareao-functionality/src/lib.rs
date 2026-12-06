@@ -42,10 +42,12 @@
 //! | `software`   | `software`   |
 
 pub mod admin_pages;
+pub mod contact_form;
 pub mod context;
 pub mod cpts;
 pub mod crontab_helper;
 mod html;
+pub mod integrations;
 pub mod meta;
 pub mod meta_boxes;
 pub mod opengist;
@@ -107,6 +109,8 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         crontab_helper::register_crontab_render_callback(cx);
         timestamp_helper::register_timestamp_render_callback(cx);
         podcast_player::register_podcast_render_callback(cx);
+        contact_form::register_contact_form_render_callback(cx);
+        contact_form::register_contact_form_handler(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -143,6 +147,14 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 name: "atareao/podcast-player",
                 json: include_str!("../blocks/podcast-player/block.json"),
                 dir: "blocks/podcast-player",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
+            BlockDef {
+                name: "atareao/contact-form",
+                json: include_str!("../blocks/contact-form/block.json"),
+                dir: "blocks/contact-form",
                 // The SDK overwrites this with `PluginMeta::slug` at aggregation.
                 plugin_slug: String::new(),
                 dynamic: true,
@@ -332,6 +344,36 @@ impl AtareaoFunctionalityPlugin {
                 deps: &[],
                 scope: AssetScope::Both,
                 for_block: Some("atareao/podcast-player"),
+            }),
+            // `atareao/contact-form`: editor + estilos compartidos; no hay JS de
+            // frontend (el envío es un POST HTML normal).
+            Asset::Script(ScriptAsset {
+                handle: "atareao-contact-form-editor-script",
+                src: "blocks/contact-form/index.js",
+                deps: &[
+                    "wp-blocks",
+                    "wp-block-editor",
+                    "wp-components",
+                    "wp-i18n",
+                    "wp-element",
+                ],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/contact-form"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-contact-form-editor-style",
+                src: "blocks/contact-form/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/contact-form"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-contact-form-style",
+                src: "blocks/contact-form/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/contact-form"),
             }),
         ]
     }
@@ -548,8 +590,8 @@ mod tests {
 
         assert_eq!(
             blocks.len(),
-            4,
-            "el plugin declara exactamente cuatro bloques"
+            5,
+            "el plugin declara exactamente cinco bloques"
         );
         let names: Vec<&str> = blocks.iter().map(|def| def.name).collect();
         assert_eq!(
@@ -558,7 +600,8 @@ mod tests {
                 "atareao/opengist",
                 "atareao/crontab-helper",
                 "atareao/timestamp-helper",
-                "atareao/podcast-player"
+                "atareao/podcast-player",
+                "atareao/contact-form"
             ]
         );
     }
@@ -624,6 +667,27 @@ mod tests {
     }
 
     #[test]
+    fn contact_form_block_definition_matches_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        let def = blocks
+            .iter()
+            .find(|def| def.name == "atareao/contact-form")
+            .expect("el plugin debe declarar atareao/contact-form");
+        assert_eq!(def.dir, "blocks/contact-form");
+        assert!(
+            def.dynamic,
+            "atareao/contact-form se renderiza en el servidor"
+        );
+        assert_eq!(def.plugin_slug, "");
+        assert_eq!(
+            def.json,
+            include_str!("../blocks/contact-form/block.json"),
+            "block.json debe embeberse con include_str! sin transformar"
+        );
+    }
+
+    #[test]
     fn assets_match_contract() {
         let assets = Plugin::<TestCtx>::assets(&AtareaoFunctionalityPlugin);
 
@@ -649,6 +713,9 @@ mod tests {
                 "atareao-podcast-player-editor-script",
                 "atareao-podcast-player-editor-style",
                 "atareao-podcast-player-style",
+                "atareao-contact-form-editor-script",
+                "atareao-contact-form-editor-style",
+                "atareao-contact-form-style",
             ]
         );
     }
