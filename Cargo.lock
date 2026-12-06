@@ -2977,11 +2977,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wprs-block-defs"
+version = "1.0.0"
+
+[[package]]
 name = "wprs-blocks"
 version = "1.0.0"
 dependencies = [
  "serde_json",
  "stacker",
+ "wprs-block-defs",
  "wprs-hooks",
  "wprs-html",
  "wprs-php",
@@ -3171,6 +3176,7 @@ dependencies = [
  "chrono-tz",
  "serde_json",
  "wprs-auth",
+ "wprs-block-defs",
  "wprs-cache",
  "wprs-db",
  "wprs-formatting",

@@ -32,7 +32,9 @@ pub use extensions::{
     register_block_bindings_source, register_meta_box, register_rest_post_field,
     register_shortcode, set_security_gate, set_security_policy,
 };
-pub use plugin::{Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible};
+pub use plugin::{
+    BlockDef, Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible,
+};
 
 #[cfg(test)]
 mod tests {

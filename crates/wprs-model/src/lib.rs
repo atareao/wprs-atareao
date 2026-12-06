@@ -2,6 +2,7 @@
 //! Content and user data model (wp-includes/meta.php, user.php, class-wp-user.php).
 //! Only the paths the fresh installer needs are ported; each entry point
 //! documents its scope and unported branches fail explicitly.
+pub mod block_defs;
 #[path = "comment.rs"]
 pub mod comment_api;
 pub mod comment_hooks;

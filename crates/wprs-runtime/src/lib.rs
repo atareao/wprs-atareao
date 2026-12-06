@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
+//! The server runtime: boot, request dispatch, and the plugin/block wiring.
+//!
+//! The block type registry (`wprs_blocks::registry`) is global to the process.
+//! On multisite with per-site plugins, the blocks declared by the plugins of
+//! the **first site served** are installed for every site; later sites reuse
+//! that merged view. See [`install_plugin_blocks`] for the boot wiring.
+
 #[path = "../../wprs-admin/src/screens/mod.rs"]
 pub mod admin;
 #[path = "server/assets.rs"]
@@ -379,6 +386,45 @@ pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result
     wprs_auth::capabilities::install_capability_map_with_flags(&pairs)
         .map_err(|error| format!("auth: {error}"))?;
     Ok(())
+}
+
+/// Installs the block types declared by the active compiled plugins into the
+/// process-global block registry.
+///
+/// Called on the first request that has active plugins, before any render. The
+/// block registry is global to the process (see `wprs_blocks::registry`): on
+/// multisite with per-site plugins, the blocks of the first site served apply
+/// to every site (known limitation).
+///
+/// An empty declaration set is a no-op and leaves the install slot free for a
+/// later request (B1). A concurrent install that already won the slot is not an
+/// error: [`InstallError::AlreadyInitialized`](wprs_blocks::registry::InstallError::AlreadyInitialized)
+/// is swallowed when [`is_installed`](wprs_blocks::registry::is_installed) is
+/// true. Every other failure is returned as `Display` text.
+pub fn install_plugin_blocks<C>(
+    plugins: &wprs_sdk::PluginRegistry<C>,
+    active: &[String],
+) -> Result<(), String> {
+    if wprs_blocks::registry::is_installed() {
+        return Ok(());
+    }
+    let defs = plugins
+        .block_defs_active(active)
+        .map_err(|error| format!("block definitions: {error}"))?;
+    if defs.is_empty() {
+        // Nothing to install: do not consume the one-shot install slot.
+        return Ok(());
+    }
+    match wprs_blocks::registry::install_extension_blocks(defs) {
+        Ok(()) => Ok(()),
+        Err(wprs_blocks::registry::InstallError::AlreadyInitialized)
+            if wprs_blocks::registry::is_installed() =>
+        {
+            // Another request installed the blocks first: not a failure.
+            Ok(())
+        }
+        Err(error) => Err(format!("blocks registry: {error}")),
+    }
 }
 
 /// Request-owned state, extended as WordPress subsystems are ported.
@@ -1720,6 +1766,38 @@ async fn entry_point(boot: &Arc<Boot>, request: Request) -> impl IntoResponse {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
                     wprs_sdk::hooks::do_action(&mut ctx, wprs_sdk::hooks::PLUGINS_LOADED, &[]);
+                    // Install the block type registry exactly once per process,
+                    // before the first render. `load_active` runs on every
+                    // request, so guard it here; activating or deactivating a
+                    // plugin that declares blocks requires a server restart
+                    // (the registry is process-global). The whole check is
+                    // skipped once installed so it costs nothing on the hot
+                    // path. Compute the defs first so an empty set leaves the
+                    // install slot free for a later request (B1). A cached
+                    // failure is logged once, at initialization, not on every
+                    // request (M13).
+                    if !wprs_blocks::registry::is_installed() {
+                        let has_block_defs = match state.plugins.block_defs_active(&active) {
+                            Ok(defs) => !defs.is_empty(),
+                            // A malformed definition set is a startup error; let
+                            // the cached installer surface it once below.
+                            Err(_) => true,
+                        };
+                        if has_block_defs {
+                            static BLOCKS_INSTALLED: std::sync::OnceLock<Result<(), String>> =
+                                std::sync::OnceLock::new();
+                            let installed = BLOCKS_INSTALLED.get_or_init(|| {
+                                let result = install_plugin_blocks(&state.plugins, &active);
+                                if let Err(error) = &result {
+                                    tracing::error!(%error, path, "Could not install plugin blocks");
+                                }
+                                result
+                            });
+                            if installed.is_err() {
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                        }
+                    }
                 }
             }
             if !installing && let Err(error) = admin::theme_switch::wp_widgets_init(&mut ctx) {
