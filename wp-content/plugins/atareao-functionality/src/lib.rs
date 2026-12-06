@@ -129,6 +129,14 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 plugin_slug: String::new(),
                 dynamic: true,
             },
+            BlockDef {
+                name: "atareao/timestamp-helper",
+                json: include_str!("../blocks/timestamp-helper/block.json"),
+                dir: "blocks/timestamp-helper",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
         ]
     }
 
@@ -246,6 +254,42 @@ impl AtareaoFunctionalityPlugin {
                 in_footer: true,
                 scope: AssetScope::Front,
                 for_block: Some("atareao/crontab-helper"),
+            }),
+            // `atareao/timestamp-helper`: the shared `timestamp.js` runs before
+            // the editor and the view script. No script declares `deps` here
+            // either (classic-theme printer), so insertion order is the
+            // dependency and `timestamp.js` comes first on purpose.
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-timestamp",
+                src: "blocks/timestamp-helper/timestamp.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-editor-script",
+                src: "blocks/timestamp-helper/index.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-timestamp-style",
+                src: "blocks/timestamp-helper/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-view-script",
+                src: "blocks/timestamp-helper/view.js",
+                // See above: `timestamp.js` comes earlier in this list.
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/timestamp-helper"),
             }),
         ]
     }
@@ -460,9 +504,20 @@ mod tests {
     fn block_definitions_match_contract() {
         let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
 
-        assert_eq!(blocks.len(), 2, "el plugin declara exactamente dos bloques");
+        assert_eq!(
+            blocks.len(),
+            3,
+            "el plugin declara exactamente tres bloques"
+        );
         let names: Vec<&str> = blocks.iter().map(|def| def.name).collect();
-        assert_eq!(names, ["atareao/opengist", "atareao/crontab-helper"]);
+        assert_eq!(
+            names,
+            [
+                "atareao/opengist",
+                "atareao/crontab-helper",
+                "atareao/timestamp-helper"
+            ]
+        );
     }
 
     #[test]
@@ -522,6 +577,10 @@ mod tests {
                 "atareao-crontab-helper-editor-style",
                 "atareao-crontab-helper-style",
                 "atareao-crontab-helper-view-script",
+                "atareao-timestamp-timestamp",
+                "atareao-timestamp-editor-script",
+                "atareao-timestamp-style",
+                "atareao-timestamp-view-script",
             ]
         );
     }

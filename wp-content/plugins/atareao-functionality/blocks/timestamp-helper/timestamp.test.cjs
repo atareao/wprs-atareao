@@ -25,6 +25,8 @@ test('humanize reproduce los vectores compartidos Rust/JS', () => {
     const vectors = [
         [0, 'ahora mismo'],
         [10, 'ahora mismo'],
+        [44, 'ahora mismo'],
+        [45, 'hace 45 segundos'],
         [59, 'hace 59 segundos'],
         [60, 'hace 1 minuto'],
         [3599, 'hace 59 minutos'],
@@ -45,8 +47,12 @@ test('humanize reproduce los vectores compartidos Rust/JS', () => {
     }
 });
 
-test('humanize aplica el mínimo de 1 segundo', () => {
-    assert.equal(timestamp.humanize(NOW, NOW - 1), 'hace 1 segundo');
+test('humanize agrupa todo lo menor de 45 s en `ahora mismo`', () => {
+    assert.equal(timestamp.humanize(NOW, NOW), 'ahora mismo');
+    assert.equal(timestamp.humanize(NOW, NOW - 1), 'ahora mismo');
+    assert.equal(timestamp.humanize(NOW, NOW - 44), 'ahora mismo');
+    assert.equal(timestamp.humanize(NOW, NOW - 45), 'hace 45 segundos');
+    assert.equal(timestamp.humanize(NOW, NOW - 59), 'hace 59 segundos');
 });
 
 test('humanize describe el futuro con `dentro de`', () => {

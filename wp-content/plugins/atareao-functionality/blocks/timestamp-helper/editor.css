@@ -1,0 +1,32 @@
+/**
+ * Bloque Timestamp Helper — estilos del editor.
+ *
+ * Acompaña a `style.css` (que también se carga en el editor como `style`) y
+ * solo añade lo específico del lienzo: contenedor, aviso y pista.
+ */
+
+/* Contenedor del editor: superficie suave sobre el lienzo. */
+.atareao-timestamp-helper-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem;
+}
+
+/* La lista ya trae su propio ritmo vertical; solo se limita el ancho útil. */
+.atareao-timestamp-helper-editor .atareao-timestamp-helper-formats {
+    max-width: 100%;
+}
+
+/* Aviso cuando `timestamp.js` no está disponible. */
+.atareao-timestamp-helper-notice.components-notice {
+    margin: 0;
+}
+
+/* Pista bajo la vista previa. */
+.atareao-timestamp-helper-editor-hint {
+    margin: 0;
+    color: var(--wp--preset--color--contrast-2, currentColor);
+    font-size: 0.8rem;
+    opacity: 0.85;
+}

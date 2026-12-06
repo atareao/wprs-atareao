@@ -21,16 +21,34 @@
 //! hooked on `render_block_atareao/timestamp-helper` through
 //! [`wprs_sdk::hooks::add_filter_dynamic`].
 
-// RED phase: every public body is a `todo!()` until the GREEN step fills it in,
-// so the surface below is referenced only by tests.
-#![allow(dead_code, unused_variables)]
-
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Tz;
+use wprs_php::{Key, PhpArray, Value};
 
 /// Lowest timestamp `chrono` can represent (`DateTime::<Utc>::MIN_UTC`).
 pub const MIN_TIMESTAMP: i64 = -8_334_601_228_800;
 /// Highest timestamp `chrono` can represent (`DateTime::<Utc>::MAX_UTC`).
 pub const MAX_TIMESTAMP: i64 = 8_210_266_876_799;
+
+/// `block.json` key of the timestamp, kept in one place for the PHP bridge.
+const ATTR_TIMESTAMP: &str = "timestamp";
+/// `block.json` key of the primary row.
+const ATTR_FORMAT: &str = "format";
+/// `block.json` key of the IANA zone.
+const ATTR_TIMEZONE: &str = "timezone";
+
+/// Seconds below which any difference reads as `ahora mismo`.
+const NOW_THRESHOLD: i64 = 45;
+/// Seconds in a minute.
+const MINUTE: i64 = 60;
+/// Seconds in an hour.
+const HOUR: i64 = 3_600;
+/// Seconds in a day.
+const DAY: i64 = 86_400;
+/// Seconds in a 30-day month.
+const MONTH: i64 = 2_592_000;
+/// Seconds in a 365-day year.
+const YEAR: i64 = 31_536_000;
 
 /// Representation the block treats as the primary row.
 ///
@@ -48,6 +66,106 @@ pub enum TimestampFormat {
     Human,
 }
 
+impl TimestampFormat {
+    /// `data-format` slug of the row, identical to the `block.json` enum value.
+    #[must_use]
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Iso => "iso",
+            Self::Rfc2822 => "rfc2822",
+            Self::Unix => "unix",
+            Self::Human => "human",
+        }
+    }
+
+    /// Maps a `block.json` slug back to the variant; unknown slugs are rejected.
+    fn from_slug(raw: &str) -> Option<Self> {
+        match raw {
+            "iso" => Some(Self::Iso),
+            "rfc2822" => Some(Self::Rfc2822),
+            "unix" => Some(Self::Unix),
+            "human" => Some(Self::Human),
+            _ => None,
+        }
+    }
+
+    /// Rows always emitted, in document order, with their `<dt>` label.
+    const ROWS: [(Self, &'static str); 4] = [
+        (Self::Unix, "Unix"),
+        (Self::Iso, "ISO 8601"),
+        (Self::Rfc2822, "RFC 2822"),
+        (Self::Human, "Relativo"),
+    ];
+}
+
+/// Unit of a relative phrase, with its Spanish singular/plural forms.
+#[derive(Debug, Clone, Copy)]
+enum RelativeUnit {
+    /// `segundo(s)`.
+    Second,
+    /// `minuto(s)`.
+    Minute,
+    /// `hora(s)`.
+    Hour,
+    /// `día(s)`.
+    Day,
+    /// `mes(es)`.
+    Month,
+    /// `año(s)`.
+    Year,
+}
+
+impl RelativeUnit {
+    /// Singular for `1`, plural otherwise; `mes` → `meses` is the only
+    /// irregular form.
+    fn label(self, count: i64) -> &'static str {
+        match self {
+            Self::Second => {
+                if count == 1 {
+                    "segundo"
+                } else {
+                    "segundos"
+                }
+            }
+            Self::Minute => {
+                if count == 1 {
+                    "minuto"
+                } else {
+                    "minutos"
+                }
+            }
+            Self::Hour => {
+                if count == 1 {
+                    "hora"
+                } else {
+                    "horas"
+                }
+            }
+            Self::Day => {
+                if count == 1 {
+                    "día"
+                } else {
+                    "días"
+                }
+            }
+            Self::Month => {
+                if count == 1 {
+                    "mes"
+                } else {
+                    "meses"
+                }
+            }
+            Self::Year => {
+                if count == 1 {
+                    "año"
+                } else {
+                    "años"
+                }
+            }
+        }
+    }
+}
+
 /// Attributes of the `atareao/timestamp-helper` block, already normalized.
 ///
 /// Every field is the result of a tolerant parse: out-of-range timestamps are
@@ -63,12 +181,61 @@ pub struct TimestampHelperAttributes {
     pub timezone: Tz,
 }
 
+impl Default for TimestampHelperAttributes {
+    fn default() -> Self {
+        Self {
+            timestamp: 0,
+            format: TimestampFormat::Human,
+            timezone: Tz::UTC,
+        }
+    }
+}
+
 /// Parses the block attributes tolerantly.
 ///
 /// Never panics and never fails: each attribute falls back to its own default
 /// instead of resetting the whole block.
 pub fn parse_timestamp_attributes(raw: &serde_json::Value) -> TimestampHelperAttributes {
-    todo!("RED")
+    TimestampHelperAttributes {
+        timestamp: parse_timestamp(raw.get(ATTR_TIMESTAMP)),
+        format: raw
+            .get(ATTR_FORMAT)
+            .and_then(serde_json::Value::as_str)
+            .and_then(TimestampFormat::from_slug)
+            .unwrap_or(TimestampFormat::Human),
+        timezone: raw
+            .get(ATTR_TIMEZONE)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|zone| zone.trim().parse::<Tz>().ok())
+            .unwrap_or(Tz::UTC),
+    }
+}
+
+/// Reads the `timestamp` attribute as seconds, total over any JSON value.
+///
+/// Numbers, numeric strings and integers are accepted; anything else (missing,
+/// `null`, boolean, object, non-numeric string) reads as `0`.
+fn parse_timestamp(raw: Option<&serde_json::Value>) -> i64 {
+    let seconds = match raw {
+        Some(serde_json::Value::Number(number)) => number.as_f64(),
+        Some(serde_json::Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    seconds.map_or(0, clamp_timestamp)
+}
+
+/// Truncates towards zero and saturates into `MIN_TIMESTAMP..=MAX_TIMESTAMP`.
+///
+/// The `as i64` cast is saturating in Rust, and the explicit clamp keeps every
+/// non-finite or out-of-range input representable before the cast, so no
+/// `chrono` range is ever `unwrap`ped.
+fn clamp_timestamp(seconds: f64) -> i64 {
+    if !seconds.is_finite() {
+        return 0;
+    }
+    let truncated = seconds.trunc();
+    // Both bounds are below 2^53, so the `f64` conversion is exact.
+    truncated.clamp(MIN_TIMESTAMP as f64, MAX_TIMESTAMP as f64) as i64
 }
 
 /// Builds the Spanish relative phrase for `ts_unix` as seen from `now_unix`.
@@ -76,30 +243,166 @@ pub fn parse_timestamp_attributes(raw: &serde_json::Value) -> TimestampHelperAtt
 /// Pure so the tests and `blocks/timestamp-helper/timestamp.js` can share the
 /// same vectors; `now` is injected instead of read from the clock.
 pub fn humanize(now_unix: i64, ts_unix: i64) -> String {
-    todo!("RED")
+    // `i128` keeps `now - ts` total even for the saturated extremes.
+    let delta = (i128::from(now_unix) - i128::from(ts_unix)).abs();
+    let prefix = if ts_unix > now_unix {
+        "dentro de"
+    } else {
+        "hace"
+    };
+    match relative_magnitude(delta) {
+        None => "ahora mismo".to_string(),
+        Some((count, unit)) => {
+            let count = i64::try_from(count).unwrap_or(i64::MAX);
+            format!("{prefix} {count} {}", unit.label(count))
+        }
+    }
+}
+
+/// Exclusive ladder of the relative phrase: `None` means `ahora mismo`.
+///
+/// Thresholds are checked in order and the division truncates, so
+/// Δ = 90 000 s → `1 día` and Δ = 2 592 000 s → `1 mes`.
+fn relative_magnitude(delta: i128) -> Option<(i128, RelativeUnit)> {
+    let delta_i64 = i64::try_from(delta).unwrap_or(i64::MAX);
+    if delta_i64 < NOW_THRESHOLD {
+        None
+    } else if delta_i64 < MINUTE {
+        Some((i128::from(delta_i64.max(1)), RelativeUnit::Second))
+    } else if delta_i64 < HOUR {
+        Some((i128::from(delta_i64 / MINUTE), RelativeUnit::Minute))
+    } else if delta_i64 < DAY {
+        Some((i128::from(delta_i64 / HOUR), RelativeUnit::Hour))
+    } else if delta_i64 < MONTH {
+        Some((i128::from(delta_i64 / DAY), RelativeUnit::Day))
+    } else if delta_i64 < YEAR {
+        Some((i128::from(delta_i64 / MONTH), RelativeUnit::Month))
+    } else {
+        Some((i128::from(delta_i64 / YEAR), RelativeUnit::Year))
+    }
+}
+
+/// Converts Unix seconds to the block's IANA zone.
+///
+/// Falls back to the Unix epoch in `zone` instead of panicking when `chrono`
+/// rejects the instant, which keeps the render total for saturated input.
+fn zoned_datetime(ts_unix: i64, zone: Tz) -> DateTime<Tz> {
+    DateTime::<Utc>::from_timestamp(ts_unix, 0).map_or_else(
+        || zone.from_utc_datetime(&DateTime::<Utc>::UNIX_EPOCH.naive_utc()),
+        |utc| utc.with_timezone(&zone),
+    )
 }
 
 /// Renders the block with an explicit `now`, for deterministic tests.
-pub fn render_timestamp_html_with_now(
-    attrs: &TimestampHelperAttributes,
-    now_unix: i64,
-) -> String {
-    todo!("RED")
+pub fn render_timestamp_html_with_now(attrs: &TimestampHelperAttributes, now_unix: i64) -> String {
+    let timestamp = attrs.timestamp.clamp(MIN_TIMESTAMP, MAX_TIMESTAMP);
+    let zone = attrs.timezone;
+    let zoned = zoned_datetime(timestamp, zone);
+    let iso = zoned.to_rfc3339_opts(SecondsFormat::Secs, true);
+    // `to_rfc2822` is not used: chrono 0.4.45 writes a non-padded day
+    // (`Mon, 1 Jan 2024`), while the block contract asks for the RFC 2822
+    // two-digit form (`Mon, 01 Jan 2024`). `%d` pads and never panics on
+    // out-of-range years, unlike `to_rfc2822`.
+    let rfc2822 = zoned
+        .fixed_offset()
+        .format("%a, %d %b %Y %H:%M:%S %z")
+        .to_string();
+    let unix = timestamp.to_string();
+    let human = humanize(now_unix, timestamp);
+
+    let mut rows = String::new();
+    for (format, label) in TimestampFormat::ROWS {
+        // The Unix row carries the raw seconds; the rest share the ISO instant.
+        let (datetime, value) = match format {
+            TimestampFormat::Unix => (unix.as_str(), unix.as_str()),
+            TimestampFormat::Iso => (iso.as_str(), iso.as_str()),
+            TimestampFormat::Rfc2822 => (iso.as_str(), rfc2822.as_str()),
+            TimestampFormat::Human => (iso.as_str(), human.as_str()),
+        };
+        let primary = if format == attrs.format {
+            " class=\"atareao-timestamp-helper-primary\" data-primary=\"true\""
+        } else {
+            ""
+        };
+        rows.push_str(&format!(
+            "<li data-format=\"{slug}\"{primary}><dt>{label}</dt>\
+             <dd><time datetime=\"{datetime}\">{value}</time></dd></li>",
+            slug = format.slug(),
+        ));
+    }
+
+    format!(
+        "<div class=\"atareao-timestamp-helper\" data-timestamp=\"{unix}\" \
+         data-format=\"{format}\" data-timezone=\"{zone}\">\
+         <dl class=\"atareao-timestamp-helper-formats\">{rows}</dl></div>",
+        format = attrs.format.slug(),
+        zone = zone.name(),
+    )
 }
 
 /// Renders the block with the current server clock.
 pub fn render_timestamp_html(attrs: &TimestampHelperAttributes) -> String {
-    todo!("RED")
+    render_timestamp_html_with_now(attrs, now_unix())
+}
+
+/// Current server clock as Unix seconds, saturating instead of panicking.
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Converts the block's `attrs` (`PhpArray`) to JSON with the `block.json`
+/// keys (`timestamp`, `format`, `timezone`).
+///
+/// Accepts `Value::String` and `Value::Int`; `timestamp` becomes a JSON number
+/// when it parses as one. Anything else is omitted so the Rust defaults apply.
+pub fn php_attrs_to_json(attrs: &PhpArray) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for name in [ATTR_TIMESTAMP, ATTR_FORMAT, ATTR_TIMEZONE] {
+        let raw = match attrs.get(&Key::from_bytes(name.as_bytes().to_vec())) {
+            Some(Value::String(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+            Some(Value::Int(int)) => int.to_string(),
+            _ => continue,
+        };
+        let value = if name == ATTR_TIMESTAMP {
+            raw.trim()
+                .parse::<i64>()
+                .map_or_else(|_| serde_json::Value::String(raw), serde_json::Value::from)
+        } else {
+            serde_json::Value::String(raw)
+        };
+        map.insert(name.to_string(), value);
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Extracts the parsed block's `attrs` (`args[1]`) to JSON.
+fn block_attrs_json(args: &[Value]) -> serde_json::Value {
+    let Some(Value::Array(block)) = args.get(1) else {
+        return serde_json::Value::Object(serde_json::Map::new());
+    };
+    match block.get(&Key::from_bytes(b"attrs".to_vec())) {
+        Some(Value::Array(attrs)) => php_attrs_to_json(attrs),
+        _ => serde_json::Value::Object(serde_json::Map::new()),
+    }
 }
 
 /// Registers the block's dynamic render callback:
 /// `add_filter("render_block_atareao/timestamp-helper", …)`.
 pub fn register_timestamp_render_callback<C: crate::context::AtareaoContext + 'static>(cx: &mut C) {
-    // RED: deliberately a no-op. `Plugin::load` calls this on every request, so
-    // a panicking stub here would also break the pre-existing `load` tests; the
-    // `add_filter_dynamic` registration lands in the GREEN step and makes
-    // `register_timestamp_render_callback_registers_filter` pass.
-    let _ = cx;
+    wprs_sdk::hooks::add_filter_dynamic(
+        cx,
+        "render_block_atareao/timestamp-helper",
+        10,
+        3,
+        |_cx, args| {
+            let attrs = parse_timestamp_attributes(&block_attrs_json(args));
+            Value::String(render_timestamp_html(&attrs).into_bytes())
+        },
+    );
 }
 
 #[cfg(test)]
@@ -220,7 +523,10 @@ mod tests {
         assert!(html.contains("data-timestamp=\"0\""));
         assert!(html.contains("data-format=\"human\""));
         assert!(html.contains("data-timezone=\"UTC\""));
-        assert!(!html.contains("<script>"), "el HTML no debe reflejar la entrada cruda");
+        assert!(
+            !html.contains("<script>"),
+            "el HTML no debe reflejar la entrada cruda"
+        );
     }
 
     /// Missing, empty or non-IANA zones fall back to `UTC`.
@@ -267,10 +573,22 @@ mod tests {
         }
     }
 
-    /// The second bucket never reports zero seconds.
+    /// The shortest non-zero difference still belongs to the `ahora mismo`
+    /// bucket: the ladder is exclusive, so Δ = 1 s never reaches the seconds
+    /// row and the block can never print `hace 0 segundos`.
+    ///
+    /// Requirement 4 (corrected) states the `< 45 s` band has no exceptions, so
+    /// the pre-correction expectation `humanize(now, now - 1) == "hace 1
+    /// segundo"` no longer holds; the JS twin asserts the same.
     #[test]
     fn humanize_uses_a_minimum_of_one_second() {
-        assert_eq!(humanize(1_800_000_000, 1_800_000_000 - 1), "hace 1 segundo");
+        assert_eq!(humanize(1_800_000_000, 1_800_000_000), "ahora mismo");
+        assert_eq!(humanize(1_800_000_000, 1_800_000_000 - 1), "ahora mismo");
+        // From 45 s on the seconds row starts, and it never prints 0.
+        assert_eq!(
+            humanize(1_800_000_000, 1_800_000_000 - 45),
+            "hace 45 segundos"
+        );
     }
 
     /// Future timestamps read as `dentro de N unidad`.

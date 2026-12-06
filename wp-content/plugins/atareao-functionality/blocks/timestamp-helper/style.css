@@ -1,0 +1,124 @@
+/**
+ * Bloque Timestamp Helper — estilos (front + editor).
+ *
+ * Porta el markup SSR: `.atareao-timestamp-helper` → `.atareao-timestamp-helper-formats`
+ * (lista de definición con `dt`/`dd` en línea) y la fila principal marcada con
+ * `.atareao-timestamp-helper-primary` / `data-primary="true"`.
+ *
+ * Tokens propios con fallback a las variables del tema; los colores salen de
+ * presets de WordPress o de `currentColor`, nunca de valores fijos.
+ */
+
+.atareao-timestamp-helper {
+    --tsh-text: var(--wp--preset--color--contrast, currentColor);
+    --tsh-muted: var(--wp--preset--color--contrast-2, currentColor);
+    --tsh-bg: var(--wp--preset--color--base, transparent);
+    --tsh-border: var(--wp--preset--color--contrast-3, color-mix(in srgb, currentColor 16%, transparent));
+    --tsh-surface: var(--wp--preset--color--base-2, color-mix(in srgb, currentColor 5%, transparent));
+    --tsh-radius: 8px;
+    --tsh-gap: 0.35rem;
+    --tsh-padding: clamp(0.75rem, 2vw, 1.25rem);
+    --tsh-label-width: 8.5em;
+
+    box-sizing: border-box;
+    padding: var(--tsh-padding);
+    border: 1px solid var(--tsh-border);
+    border-radius: var(--tsh-radius);
+    background: var(--tsh-bg);
+    color: var(--tsh-text);
+    line-height: 1.5;
+}
+
+.atareao-timestamp-helper *,
+.atareao-timestamp-helper *::before,
+.atareao-timestamp-helper *::after {
+    box-sizing: inherit;
+}
+
+/* Lista de definición de las cuatro representaciones. */
+.atareao-timestamp-helper-formats {
+    display: grid;
+    gap: var(--tsh-gap);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.atareao-timestamp-helper-formats > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15em 0.75rem;
+    min-width: 0;
+    padding: 0.15rem 0;
+}
+
+/* Etiqueta a la izquierda con ancho fijo: las columnas quedan alineadas. */
+.atareao-timestamp-helper-formats dt {
+    flex: 0 0 var(--tsh-label-width);
+    color: var(--tsh-muted);
+    font-size: 0.875em;
+}
+
+.atareao-timestamp-helper-formats dd {
+    flex: 1 1 12em;
+    min-width: 0;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.atareao-timestamp-helper-formats dd time {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9375em;
+}
+
+/* Fila principal: fondo suave y peso alto, sin mover el layout. */
+.atareao-timestamp-helper-primary,
+.atareao-timestamp-helper-formats > li[data-primary="true"] {
+    padding-inline: 0.5rem;
+    border-radius: calc(var(--tsh-radius) / 2);
+    background: var(--tsh-surface);
+}
+
+.atareao-timestamp-helper-primary dd,
+.atareao-timestamp-helper-formats > li[data-primary="true"] dd {
+    font-weight: 600;
+}
+
+/* Pantallas estrechas: etiqueta encima del valor. */
+@media (max-width: 480px) {
+    .atareao-timestamp-helper {
+        --tsh-padding: 0.75rem;
+    }
+
+    .atareao-timestamp-helper-formats > li {
+        flex-direction: column;
+        gap: 0.1rem;
+    }
+
+    .atareao-timestamp-helper-formats dt {
+        flex-basis: auto;
+        font-size: 0.75em;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+    }
+}
+
+/* Impresión: sin adornos ni fondos. */
+@media print {
+    .atareao-timestamp-helper {
+        border-color: currentColor;
+        background: transparent;
+        color: currentColor;
+    }
+
+    .atareao-timestamp-helper-primary,
+    .atareao-timestamp-helper-formats > li[data-primary="true"] {
+        background: transparent;
+    }
+
+    .atareao-timestamp-helper-formats > li {
+        break-inside: avoid;
+    }
+}

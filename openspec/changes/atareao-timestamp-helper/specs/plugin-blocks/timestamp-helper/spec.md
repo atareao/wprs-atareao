@@ -105,7 +105,7 @@ El texto relativo DEBE calcularse con una función pura `humanize(now_unix, ts_u
 | Δ = |now − ts| (segundos) | Texto |
 |---|---|
 | < 45 | `ahora mismo` |
-| < 60 | `hace N segundo(s)` — N = Δ, mínimo 1 |
+| < 60 | `hace N segundo(s)` — N = Δ (45…59) |
 | < 3 600 | `hace N minuto(s)` — N = Δ / 60 |
 | < 86 400 | `hace N hora(s)` — N = Δ / 3 600 |
 | < 2 592 000 (30 d) | `hace N día(s)` — N = Δ / 86 400 |
@@ -120,9 +120,9 @@ La implementación JS (`blocks/timestamp-helper/timestamp.js`) DEBE producir exa
 
 #### Scenario: Vectores compartidos Rust/JS
 - **Given** `now = 1800000000` (2027-01-15T08:00:00Z)
-- **When** se evalúa `humanize` con Δ de 10 s, 59 s, 60 s, 3599 s, 3600 s, 86399 s, 86400 s, 2592000 s, 31536000 s, 63072000 s
-- **Then** Rust y JS devuelven `ahora mismo`, `hace 59 segundos`, `hace 1 minuto`, `hace 59 minutos`, `hace 1 hora`, `hace 23 horas`, `hace 1 día`, `hace 1 mes`, `hace 1 año`, `hace 2 años`
-- **And** `humanize(now, now - 1)` devuelve `hace 1 segundo` (mínimo 1)
+- **When** se evalúa `humanize` con Δ de 0 s, 1 s, 10 s, 44 s, 45 s, 59 s, 60 s, 3599 s, 3600 s, 86399 s, 86400 s, 2592000 s, 31536000 s, 63072000 s
+- **Then** Rust y JS devuelven `ahora mismo`, `ahora mismo`, `ahora mismo`, `ahora mismo`, `hace 45 segundos`, `hace 59 segundos`, `hace 1 minuto`, `hace 59 minutos`, `hace 1 hora`, `hace 23 horas`, `hace 1 día`, `hace 1 mes`, `hace 1 año`, `hace 2 años`
+- **And** la banda `< 45 s` no admite excepciones: `Δ = 1 s` es `ahora mismo` en ambas implementaciones
 
 ### Requirement: Contrato de Assets
 

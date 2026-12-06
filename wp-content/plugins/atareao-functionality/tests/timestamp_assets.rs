@@ -68,7 +68,13 @@ fn served_mime(src: &str) -> &'static str {
 /// 1. Every asset declared by the contract must exist on disk.
 #[test]
 fn timestamp_block_assets_exist() {
-    for name in ["block.json", "index.js", "timestamp.js", "view.js", "style.css"] {
+    for name in [
+        "block.json",
+        "index.js",
+        "timestamp.js",
+        "view.js",
+        "style.css",
+    ] {
         let path = asset_path(name);
         assert!(path.is_file(), "debe existir el asset {}", path.display());
     }
@@ -149,7 +155,10 @@ fn timestamp_block_json_matches_contract() {
         block["editorScript"],
         Value::String("file:./index.js".to_string())
     );
-    assert_eq!(block["style"], Value::String("file:./style.css".to_string()));
+    assert_eq!(
+        block["style"],
+        Value::String("file:./style.css".to_string())
+    );
     for name in ["index.js", "style.css"] {
         assert!(
             asset_path(name).is_file(),
@@ -199,7 +208,11 @@ fn timestamp_assets_match_contract() {
             .iter()
             .filter(|asset| asset_handle(asset) == handle)
             .collect();
-        assert_eq!(matches.len(), 1, "{handle} debe existir exactamente una vez");
+        assert_eq!(
+            matches.len(),
+            1,
+            "{handle} debe existir exactamente una vez"
+        );
 
         match matches[0] {
             Asset::Script(script) => {
@@ -253,7 +266,10 @@ fn timestamp_shared_script_precedes_editor_and_view_scripts() {
 #[test]
 fn timestamp_assets_are_served_with_expected_mime() {
     let cases = [
-        ("blocks/timestamp-helper/timestamp.js", "application/javascript"),
+        (
+            "blocks/timestamp-helper/timestamp.js",
+            "application/javascript",
+        ),
         ("blocks/timestamp-helper/index.js", "application/javascript"),
         ("blocks/timestamp-helper/view.js", "application/javascript"),
         (
