@@ -120,10 +120,10 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 ## Phase 3: Gutenberg Blocks Rewrite (Weeks 8-9)
 
 ### 3.1 Podcast Player Block
-- [ ] **T3.1** `blocks/podcast-player/block.json` + `index.js` (editor) + `style.css`
-- [ ] **T3.2** Rust `render_block` filter for server-side render
-- [ ] **T3.3** Block Bindings: `episodeId` ← `atareao/podcast` → `id`
-- [ ] **T3.4** Test: editor shows picker, frontend renders `<audio>` with correct src
+- [x] **T3.1** `blocks/podcast-player/block.json` + `index.js` (editor) + `style.css`
+- [x] **T3.2** Rust `render_block` filter for server-side render
+- [x] **T3.3** Block Bindings: `episodeId` ← `atareao/podcast` → `id`
+- [x] **T3.4** Test: editor shows picker, frontend renders `<audio>` with correct src
 
 ### 3.2 OpenGist Block
 - [x] **T3.5** `blocks/opengist/block.json` + `index.js` + `style.css`
