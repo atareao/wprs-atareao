@@ -41,6 +41,7 @@
 //! | `podcast`    | `podcast`    |
 //! | `software`   | `software`   |
 
+pub mod admin_pages;
 pub mod context;
 pub mod cpts;
 pub mod meta;
@@ -53,6 +54,7 @@ pub mod rewrites;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use admin_pages::register as register_admin_pages;
 pub use context::AtareaoContext;
 
 use wprs_sdk::BlockDef;
@@ -97,6 +99,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         rewrites::register(cx);
         meta_boxes::register(cx);
         rest_fields::register(cx);
+        admin_pages::register(cx);
         opengist::register_opengist_render_callback(cx);
     }
 
