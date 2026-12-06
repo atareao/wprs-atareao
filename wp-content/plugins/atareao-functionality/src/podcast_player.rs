@@ -5,9 +5,10 @@
 //! available. No client-side JavaScript: the whole player is server-rendered.
 
 use crate::AtareaoContext;
+use crate::html::escape_html;
 use crate::meta::{AUDIO_META, DOWNLOAD_URL_META, DURATION_META};
 use serde_json::Value as Json;
-use wprs_sdk::php::{Key, Value};
+use wprs_sdk::php::Value;
 
 /// Tema visual del reproductor (`theme` en `block.json`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,15 +76,6 @@ pub struct PodcastEpisode {
     pub download_url: Option<String>,
 }
 
-/// Escapa caracteres HTML especiales para prevenir XSS en atributos.
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
-}
-
 /// Solo las URLs absolutas `http`/`https` se emiten como `src`/`href`.
 ///
 /// Rechaza `javascript:`, `data:` y cualquier URL relativa o sin host.
@@ -115,21 +107,26 @@ pub fn format_duration(seconds: Option<u32>) -> String {
     format!("{}:{:02}", minutes, remaining_seconds)
 }
 
-/// Render del bloque. Devuelve `Fallback` si el episodio no tiene un enclosure
-/// `http`/`https` reproducible.
-///
-/// `_attrs` no interviene en esta decisión (tema, autoplay y descarga se
-/// resuelven en [`render_podcast_player_html`]); se mantiene en la firma para
-/// los consumidores existentes.
-pub fn render_podcast_player(
-    _attrs: &PodcastPlayerAttributes,
-    episode: &PodcastEpisode,
-) -> PodcastPlayerRender {
-    match episode
+/// URL reproducible del episodio: solo `http`/`https` con host. Único punto
+/// que decide si el episodio se puede reproducir.
+fn playable_enclosure(episode: &PodcastEpisode) -> Option<&str> {
+    episode
         .enclosure_url
         .as_deref()
         .filter(|url| is_safe_url(url))
-    {
+}
+
+/// Decisión player/fallback que ejercita la suite de tests (`S1`–`S5`).
+///
+/// No participa en el camino de producción: [`render_podcast_player_html`] usa
+/// [`playable_enclosure`] y escapa la URL prestada, sin clonarla. Se conserva
+/// (privada, solo en builds de test) por compatibilidad con esos tests.
+#[cfg(test)]
+fn render_podcast_player(
+    _attrs: &PodcastPlayerAttributes,
+    episode: &PodcastEpisode,
+) -> PodcastPlayerRender {
+    match playable_enclosure(episode) {
         Some(url) => PodcastPlayerRender::Player {
             enclosure_url: url.to_owned(),
             duration: format_duration(episode.duration_seconds),
@@ -162,24 +159,24 @@ fn download_link(attrs: &PodcastPlayerAttributes, episode: &PodcastEpisode) -> O
 }
 
 /// HTML server-side del bloque (envuelve el render con las clases del bloque).
+///
+/// Única entrada pública del render: resuelve player vs fallback, escapa la
+/// URL prestada (sin clonarla) y compone `<audio>`, duración y descarga.
 pub fn render_podcast_player_html(
     attrs: &PodcastPlayerAttributes,
     episode: &PodcastEpisode,
 ) -> String {
-    let PodcastPlayerRender::Player {
-        enclosure_url,
-        duration,
-    } = render_podcast_player(attrs, episode)
-    else {
+    let Some(url) = playable_enclosure(episode) else {
         return render_fallback_html(attrs.theme);
     };
 
     let autoplay = if attrs.auto_play { " autoplay" } else { "" };
+    let duration = format_duration(episode.duration_seconds);
     let download = download_link(attrs, episode).unwrap_or_default();
     format!(
         r#"<div class="wp-block-atareao-podcast-player" data-theme="{}"><audio controls preload="metadata" src="{}"{autoplay}></audio><div class="duration">{duration}</div>{download}</div>"#,
         attrs.theme.as_str(),
-        escape_html(&enclosure_url)
+        escape_html(url)
     )
 }
 
@@ -225,10 +222,18 @@ pub fn render_podcast_block_html<C: AtareaoContext>(
 }
 
 /// `u32` estricto, equivalente a `str::parse::<u32>()`: `"42abc"` y `-7` no
-/// pasan. Números JSON y cadenas numéricas (camino de Block Bindings) sí.
+/// pasan. Números JSON (incluidos floats integrales no negativos, como llegan
+/// a veces desde el editor) y cadenas numéricas (camino de Block Bindings) sí.
 fn parse_u32(value: Option<&Json>) -> Option<u32> {
     match value? {
-        Json::Number(number) => number.as_u64().and_then(|raw| u32::try_from(raw).ok()),
+        Json::Number(number) => {
+            if let Some(raw) = number.as_u64() {
+                return u32::try_from(raw).ok();
+            }
+            let float = number.as_f64()?;
+            let integral = float.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&float);
+            integral.then_some(float as u32)
+        }
         Json::String(raw) => raw.trim().parse::<u32>().ok(),
         _ => None,
     }
@@ -261,12 +266,12 @@ fn block_attrs_json(args: &[Value]) -> Json {
     let Some(Value::Array(block)) = args.get(1) else {
         return Json::Object(serde_json::Map::new());
     };
-    let Some(Value::Array(attrs)) = block.get(&Key::from_bytes(b"attrs".to_vec())) else {
+    let Some(Value::Array(attrs)) = block.get_bytes(b"attrs") else {
         return Json::Object(serde_json::Map::new());
     };
     let mut map = serde_json::Map::new();
     for name in ["postId", "episodeId", "autoPlay", "showDownload", "theme"] {
-        let Some(value) = attrs.get(&Key::from_bytes(name.as_bytes().to_vec())) else {
+        let Some(value) = attrs.get_bytes(name.as_bytes()) else {
             continue;
         };
         let json = match value {
@@ -303,6 +308,8 @@ mod tests {
     use crate::meta::{AUDIO_META, DOWNLOAD_URL_META, DURATION_META};
     use crate::test_support::{MockPost, TestCtx};
     use serde_json::json;
+    use wprs_sdk::hooks::{apply_filters_dynamic, has_filter};
+    use wprs_sdk::php::{Key, PhpArray};
 
     // =========================================================================
     // format_duration tests
@@ -470,45 +477,6 @@ mod tests {
     }
 
     // =========================================================================
-    // Binding episodeId test (S4)
-    // =========================================================================
-
-    /// S4 — Binding episodeId: el episode_id usado proviene del binding source
-    #[test]
-    fn render_podcast_player_binding_episode_id_resolved_from_source() {
-        // Este test verifica que cuando el bloque está enlazado vía Block Bindings,
-        // el episode_id se resuelve desde el source del binding y no desde el
-        // atributo del markup.
-        //
-        // En la implementación real, esto se probaría integrando con el sistema
-        // de Block Bindings del core. Aquí simulamos que el binding resolvió
-        // episode_id = 123 (diferente al que podría venir en el markup).
-        let attrs = PodcastPlayerAttributes {
-            episode_id: 123,
-            ..Default::default()
-        }; // valor resuelto por binding
-        let episode = PodcastEpisode {
-            id: 123,
-            enclosure_url: Some("https://example.com/bound-ep.mp3".to_string()),
-            duration_seconds: Some(180),
-            download_url: None,
-        };
-
-        let result = render_podcast_player(&attrs, &episode);
-
-        assert_eq!(
-            result,
-            PodcastPlayerRender::Player {
-                enclosure_url: "https://example.com/bound-ep.mp3".to_string(),
-                duration: "3:00".to_string(),
-            }
-        );
-
-        // Verificación adicional: el episode_id en attrs es el resuelto por binding
-        assert_eq!(attrs.episode_id, 123);
-    }
-
-    // =========================================================================
     // Edge cases from spec
     // =========================================================================
 
@@ -559,6 +527,20 @@ mod tests {
         assert_eq!(
             parse_podcast_attributes(&json!({ "episodeId": "42" })).episode_id,
             42
+        );
+        // Floats integrales no negativos (como a veces llegan desde el editor).
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "episodeId": 42.0 })).episode_id,
+            42
+        );
+        // Float negativo o no integral: no es un id válido → 0.
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "episodeId": -7.0 })).episode_id,
+            0
+        );
+        assert_eq!(
+            parse_podcast_attributes(&json!({ "episodeId": 42.5 })).episode_id,
+            0
         );
     }
 
@@ -902,5 +884,116 @@ mod tests {
             "debe caer al fallback: {html}"
         );
         assert!(!html.contains("<audio"), "el fallback no lleva <audio>");
+    }
+
+    // =========================================================================
+    // Camino PHP → SSR (register_podcast_render_callback)
+    // =========================================================================
+
+    /// El callback debe quedar enganchado al filtro dinámico del bloque.
+    #[test]
+    fn register_podcast_render_callback_registers_the_filter() {
+        let mut cx = TestCtx::new();
+        register_podcast_render_callback(&mut cx);
+
+        assert!(has_filter(&mut cx, "render_block_atareao/podcast-player"));
+    }
+
+    /// End-to-end: un episodio con metas resuelto desde `attrs` PHP de
+    /// `episodeId` atraviesa el filtro y devuelve el markup SSR escapado.
+    #[test]
+    fn render_callback_renders_an_episode_from_php_attrs() {
+        let mut cx = TestCtx::new();
+        cx.add_post(MockPost::new(
+            200,
+            PODCAST,
+            "ep-200",
+            "http://example.com/ep-200",
+        ));
+        cx.set_meta(200, AUDIO_META, "https://cdn.example/ep1.mp3");
+        cx.set_meta(200, DURATION_META, "225");
+        cx.set_meta(200, DOWNLOAD_URL_META, "https://cdn.example/ep1.mp3?dl=1");
+        register_podcast_render_callback(&mut cx);
+
+        let mut attrs = PhpArray::new();
+        attrs.insert(Key::from_bytes(b"episodeId".to_vec()), Value::Int(200));
+        let mut block = PhpArray::new();
+        block.insert(
+            Key::from_bytes(b"blockName".to_vec()),
+            Value::String(b"atareao/podcast-player".to_vec()),
+        );
+        block.insert(Key::from_bytes(b"attrs".to_vec()), Value::Array(attrs));
+
+        let out = apply_filters_dynamic(
+            &mut cx,
+            "render_block_atareao/podcast-player",
+            Value::String(Vec::new()),
+            &[Value::Array(block), Value::Null],
+        );
+        let html = match out {
+            Value::String(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            other => panic!("expected String, got {other:?}"),
+        };
+
+        assert!(
+            html.contains(
+                r#"<audio controls preload="metadata" src="https://cdn.example/ep1.mp3""#
+            ),
+            "html: {html}"
+        );
+        assert!(
+            html.contains(r#"<div class="duration">3:45</div>"#),
+            "html: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"<a class="download" href="https://cdn.example/ep1.mp3?dl=1" download>Descargar</a>"#
+            ),
+            "html: {html}"
+        );
+    }
+
+    /// Sin `attrs` o con `attrs` vacío el filtro devuelve el fallback sin panics.
+    #[test]
+    fn render_callback_falls_back_without_attrs() {
+        let mut cx = TestCtx::new();
+        register_podcast_render_callback(&mut cx);
+
+        let render = |cx: &mut TestCtx, block: PhpArray| -> String {
+            let out = apply_filters_dynamic(
+                cx,
+                "render_block_atareao/podcast-player",
+                Value::String(Vec::new()),
+                &[Value::Array(block), Value::Null],
+            );
+            match out {
+                Value::String(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                other => panic!("expected String, got {other:?}"),
+            }
+        };
+
+        // Bloque sin `attrs`.
+        let mut block = PhpArray::new();
+        block.insert(
+            Key::from_bytes(b"blockName".to_vec()),
+            Value::String(b"atareao/podcast-player".to_vec()),
+        );
+        let html = render(&mut cx, block);
+        assert!(html.contains("No audio available"), "html: {html}");
+        assert!(!html.contains("<audio"), "html: {html}");
+
+        // `attrs` vacío.
+        let mut block = PhpArray::new();
+        block.insert(
+            Key::from_bytes(b"blockName".to_vec()),
+            Value::String(b"atareao/podcast-player".to_vec()),
+        );
+        block.insert(
+            Key::from_bytes(b"attrs".to_vec()),
+            Value::Array(PhpArray::new()),
+        );
+        let html = render(&mut cx, block);
+        assert!(html.contains("No audio available"), "html: {html}");
+        assert!(!html.contains("<audio"), "html: {html}");
     }
 }

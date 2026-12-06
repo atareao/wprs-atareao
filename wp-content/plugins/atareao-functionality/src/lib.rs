@@ -45,6 +45,7 @@ pub mod admin_pages;
 pub mod context;
 pub mod cpts;
 pub mod crontab_helper;
+mod html;
 pub mod meta;
 pub mod meta_boxes;
 pub mod opengist;
@@ -597,6 +598,27 @@ mod tests {
         assert_eq!(
             def.json,
             include_str!("../blocks/crontab-helper/block.json"),
+            "block.json debe embeberse con include_str! sin transformar"
+        );
+    }
+
+    #[test]
+    fn podcast_player_block_definition_matches_contract() {
+        let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
+
+        let def = blocks
+            .iter()
+            .find(|def| def.name == "atareao/podcast-player")
+            .expect("el plugin debe declarar atareao/podcast-player");
+        assert_eq!(def.dir, "blocks/podcast-player");
+        assert!(
+            def.dynamic,
+            "atareao/podcast-player se renderiza en el servidor"
+        );
+        assert_eq!(def.plugin_slug, "");
+        assert_eq!(
+            def.json,
+            include_str!("../blocks/podcast-player/block.json"),
             "block.json debe embeberse con include_str! sin transformar"
         );
     }

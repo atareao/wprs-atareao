@@ -14,10 +14,9 @@
 //! - Requirement "Contrato de Assets": exactly three handles, their scope,
 //!   `for_block`, empty `deps`, `in_footer` and their sources on disk.
 //!
-//! `block_definitions_match_contract` in `src/lib.rs` is the unit test for the
-//! `BlockDef`; here the declaration is guarded at the source level because
-//! `Plugin::blocks` requires a host context and the crate's `TestCtx` is
-//! `cfg(test)`-only (not reachable from an integration test).
+//! `block_definitions_match_contract`/`podcast_player_block_definition_matches_contract`
+//! in `src/lib.rs` are the unit tests for the `BlockDef` (they need the crate's
+//! `TestCtx`, which is `cfg(test)`-only and therefore unreachable here).
 
 use std::path::PathBuf;
 
@@ -199,47 +198,7 @@ fn podcast_block_json_declares_supports_and_block_bindings() {
     );
 }
 
-/// 4. `Plugin::blocks` must declare a dynamic `atareao/podcast-player` with
-///    `dir == "blocks/podcast-player"`.
-///
-/// `Plugin::blocks` needs a `C: AtareaoContext`, and the crate's `TestCtx` is
-/// `cfg(test)`-only, so the declaration is guarded at the source level: the
-/// `BlockDef` literal must carry the name, the directory, the embedded
-/// manifest and `dynamic: true`.
-#[test]
-fn podcast_block_definition_matches_contract() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("lib.rs");
-    let source =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("falta {}: {e}", path.display()));
-
-    let start = source
-        .find("name: \"atareao/podcast-player\"")
-        .unwrap_or_else(|| {
-            panic!(
-                "src/lib.rs debe declarar un BlockDef con name: {:?}",
-                "atareao/podcast-player"
-            )
-        });
-    let def = &source[start..];
-    let def = &def[..def.find('}').unwrap_or(def.len())];
-
-    assert!(
-        def.contains("dir: \"blocks/podcast-player\""),
-        "el BlockDef debe apuntar a blocks/podcast-player: {def}"
-    );
-    assert!(
-        def.contains("include_str!(\"../blocks/podcast-player/block.json\")"),
-        "el BlockDef debe embeber el manifiesto del bloque: {def}"
-    );
-    assert!(
-        def.contains("dynamic: true"),
-        "atareao/podcast-player se renderiza en el servidor: {def}"
-    );
-}
-
-/// 5. The assets match the contract: exactly the three handles, once each, with
+/// 4. The assets match the contract: exactly the three handles, once each, with
 ///    their kind, `src`, `scope`, `for_block`, empty `deps` and `in_footer`,
 ///    and every `src` exists on disk.
 #[test]
@@ -318,7 +277,7 @@ fn podcast_assets_match_contract() {
     }
 }
 
-/// 6. Every `src` is readable from disk and not empty; the manifest stays
+/// 5. Every `src` is readable from disk and not empty; the manifest stays
 ///    valid JSON.
 #[test]
 fn podcast_assets_are_readable_and_not_empty() {

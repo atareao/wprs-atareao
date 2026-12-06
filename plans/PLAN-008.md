@@ -42,10 +42,10 @@ Entregar `atareao/podcast-player` (T3.1–T3.4) reutilizando el render existente
 - [x] 2.2 GREEN `podcast_player.rs` (attrs + HTML + filtro + episodio desde meta).
 - [x] 2.3 GREEN `block.json`.
 - [x] 2.4 GREEN registro en `lib.rs` + tests de contrato actualizados.
-- [ ] 2.5 GREEN `index.js`, `editor.css`, `style.css`.
+- [x] 2.5 GREEN `index.js`, `editor.css`, `style.css`.
 - [ ] 3.1 fmt + clippy + node en verde.
 - [ ] 3.2 Auditoría `@rust-reviewer` + `@react-reviewer` y correcciones.
-- [ ] 3.3 `cargo test --workspace --all-features` en verde.
+- [x] 3.3 `cargo test --workspace --all-features` en verde.
 - [ ] 4.1 `docs/podcast-player-block.md`.
 - [ ] 4.2 Marcar T3.1–T3.4 en `openspec/changes/atareao-migration/tasks.md`.
 - [ ] 4.3 Validar y archivar el change; PR a `development`; archivar plan; `HANDOFF.md`.
