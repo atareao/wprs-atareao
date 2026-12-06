@@ -58,12 +58,14 @@ Motivo: el PR A es un cambio de core con su propio riesgo de arranque; el PR B e
 ## 5. Tareas TDD
 
 ### PR A — `feature/blocks-extension-registry`
-- [ ] **A1 (RED)** Tests de `BlockDef`/`blocks()`: default vacío, agregación de plugins activos, nombre duplicado → error.
-- [ ] **A2 (RED)** Tests de `install_extension_blocks`: instalación única, `AlreadyInitialized`, orden core→extensiones, `supports`/`attribute_defaults`/`providesContext`, handles `file:` (`atareao-opengist-*`) vs handle suelto.
-- [ ] **A3 (GREEN)** Implementar E1 y el cableado de arranque. `cargo test --workspace`.
-- [ ] **A4** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
-- [ ] **A5** `@rust-reviewer` sobre el diff de A; corregir.
-- [ ] **A6** PR A a `development`, referencia #13.
+- [x] **A1 (RED)** Tests de `BlockDef`/`blocks()`: default vacío, agregación de plugins activos, nombre duplicado → error.
+- [x] **A2 (RED)** Tests de `install_extension_blocks`: instalación única, `AlreadyInitialized`, orden core→extensiones, `supports`/`attribute_defaults`/`providesContext`, handles `file:` (`atareao-opengist-*`) vs handle suelto.
+- [x] **A3 (GREEN)** Implementar E1 y el cableado de arranque. `cargo test --workspace`.
+- [x] **A4** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] **A5** `@rust-reviewer` sobre el diff de A; corregir.
+- [x] **A6** PR A a `development`, referencia #13.
+
+A6 completado: commit `3a14b50`, push y PR https://github.com/atareao/wprs-atareao/pull/15 a `development`. `@rust-reviewer` dio APTO tras dos rondas.
 
 ### PR B — `feature/atareao-opengist-assets`
 - [ ] **B1 (RED)** Tests de `Plugin::assets()`: default vacío, `AssetScope` Front/Editor/Both, `for_block` filtra por `<!-- wp:atareao/opengist`, URL compuesta, handles/deps, sin duplicados.
