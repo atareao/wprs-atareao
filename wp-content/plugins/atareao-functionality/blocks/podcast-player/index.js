@@ -13,8 +13,9 @@
  *    previa informativa en el lienzo.
  *
  * Nada de `wp.*` en tiempo de carga: el helper se puede requerir desde Node
- * (`player.js` lo reexporta) y el bloque solo se registra cuando `window.wp`
- * ya existe.
+ * (`player.js` lo reexporta) y el bloque se registra en cuanto `window.wp`
+ * existe. Como el asset va sin `deps` (contrato de `tests/podcast_assets.rs`),
+ * el registro se reintenta de forma acotada y nunca falla en silencio.
  */
 (function (root) {
     'use strict';
@@ -71,7 +72,9 @@
     /**
      * Título de un registro de la store, sin HTML ni espacios sobrantes.
      * `title` puede ser cadena o `{ raw, rendered }` según el contexto de la
-     * petición; ambos caminos se soportan.
+     * petición. Se prefiere `raw` (texto plano del editor) sobre `rendered`,
+     * que llega con entidades HTML (`&amp;`) que se verían literales en la
+     * etiqueta del selector.
      *
      * @param {object} record Registro de `getEntityRecords`.
      * @returns {string} Título limpio o cadena vacía.
@@ -84,11 +87,11 @@
         }
 
         if (title && typeof title === 'object') {
-            if (typeof title.rendered === 'string' && title.rendered.trim() !== '') {
-                return title.rendered.trim();
-            }
             if (typeof title.raw === 'string' && title.raw.trim() !== '') {
                 return title.raw.trim();
+            }
+            if (typeof title.rendered === 'string' && title.rendered.trim() !== '') {
+                return title.rendered.trim();
             }
         }
 
@@ -203,23 +206,85 @@
 
     // ---------------------------------------------------------------------
     // Registro del bloque: solo en el editor, nunca en Node
+    //
+    // El asset se declara sin `deps` (contrato de `tests/podcast_assets.rs`),
+    // así que `wp.blocks` puede no haberse cargado cuando corre este script.
+    // Se reintenta de forma acotada y, si no llega nunca, se deja rastro en
+    // consola: un registro silencioso dejaría el bloque fuera del editor.
     // ---------------------------------------------------------------------
 
-    if (
-        typeof window === 'undefined' ||
-        !window.wp ||
-        !window.wp.blocks ||
-        typeof window.wp.blocks.registerBlockType !== 'function'
-    ) {
+    if (typeof window === 'undefined') {
         return;
     }
 
-    registerBlock(window.wp);
+    registerWhenReady();
+
+    /** `true` cuando `wp.blocks.registerBlockType` ya es utilizable. */
+    function wpReady() {
+        return !!(
+            window.wp &&
+            window.wp.blocks &&
+            typeof window.wp.blocks.registerBlockType === 'function'
+        );
+    }
 
     /**
-     * Declara el bloque en el editor. Los valores de `attributes` repiten el
-     * `block.json` (fuente de verdad): se mantienen aquí para que el script
-     * siga funcionando si el bootstrap de metadatos del servidor no llega.
+     * Registra el bloque en cuanto `wp.blocks` está disponible, una sola vez.
+     * Presupuesto: intento síncrono y, si el documento sigue cargando, espera
+     * a `DOMContentLoaded`; después, hasta 5 reintentos de 50 ms.
+     */
+    function registerWhenReady() {
+        var MAX_RETRIES = 5;
+        var RETRY_MS = 50;
+        var retries = 0;
+        var doc = typeof document !== 'undefined' ? document : null;
+
+        function attempt() {
+            if (!wpReady()) {
+                return false;
+            }
+            registerBlock(window.wp);
+            return true;
+        }
+
+        function retry() {
+            if (attempt()) {
+                return;
+            }
+
+            retries += 1;
+
+            if (retries > MAX_RETRIES) {
+                if (window.console && typeof window.console.error === 'function') {
+                    window.console.error('[atareao/podcast-player] wp.blocks no disponible');
+                }
+                return;
+            }
+
+            window.setTimeout(retry, RETRY_MS);
+        }
+
+        if (attempt()) {
+            return;
+        }
+
+        if (doc && doc.readyState === 'loading') {
+            doc.addEventListener('DOMContentLoaded', retry, { once: true });
+            return;
+        }
+
+        window.setTimeout(retry, RETRY_MS);
+    }
+
+    /**
+     * Declara el bloque en el editor.
+     *
+     * `editor_data.rs` solo sirve los datos *pinned* del tema y `editor_registry`
+     * no fusiona los `BlockDef` de plugins, así que
+     * `unstable__bootstrapServerSideBlockDefinitions` nunca trae este
+     * manifiesto. Por eso se repiten aquí, idénticos a `block.json`, los datos
+     * que el editor necesita: metadatos visibles, `supports` (incluidos
+     * `blockBindings` para `episodeId`) y `attributes`.
      *
      * @param {object} wp Objeto `window.wp` ya disponible.
      */
@@ -245,8 +310,10 @@
 
         var TEXTDOMAIN = 'atareao-functionality';
 
-        // Referencias constantes: `useSelect` compara resultados y `createSelector`
-        // de `core-data` memoiza por argumentos, así que el array no debe recrearse.
+        // Query constante a propósito: `getEntityRecords` se resuelve en
+        // `getQueriedItems`, cuya caché por estado devuelve la misma referencia
+        // mientras no cambien los datos. Un objeto nuevo en cada render haría
+        // fallar la comparación de `useSelect` y provocaría renders en bucle.
         var POST_QUERY = { per_page: 100, status: 'publish' };
         var RESOLUTION_ARGS = ['getEntityRecords', ['postType', CPT, POST_QUERY]];
 
@@ -266,6 +333,26 @@
         }
 
         registerBlockType(BLOCK_NAME, {
+            // Espejo de `block.json` (ver JSDoc: el manifiesto no llega al
+            // cliente). `apiVersion: 3` habilita `supports.align` como array.
+            apiVersion: 3,
+            title: 'Podcast Player',
+            category: 'media',
+            icon: 'mic',
+
+            supports: {
+                html: false,
+                align: ['wide', 'full'],
+                blockBindings: {
+                    attributes: {
+                        episodeId: {
+                            type: 'number',
+                            sources: ['atareao/podcast']
+                        }
+                    }
+                }
+            },
+
             attributes: {
                 postId: { type: 'number', default: 0 },
                 episodeId: { type: 'number', default: 0 },
@@ -316,8 +403,13 @@
                 });
 
                 // `SelectControl` con el id actual aunque no esté entre los 100
-                // primeros: evita un desplegable en blanco.
-                var selectOptions = [{ label: __('— Sin episodio —', TEXTDOMAIN), value: '0' }].concat(options);
+                // primeros: evita un desplegable en blanco. Todos los `value`
+                // son cadenas; `episodeOptions` mantiene números (contrato).
+                var selectOptions = [{ label: __('— Sin episodio —', TEXTDOMAIN), value: '0' }].concat(
+                    options.map(function (option) {
+                        return { label: option.label, value: String(option.value) };
+                    })
+                );
 
                 if (episodeId !== 0) {
                     var listed = options.some(function (option) {
@@ -325,7 +417,7 @@
                     });
 
                     if (!listed) {
-                        selectOptions.push({ label: '#' + episodeId, value: episodeId });
+                        selectOptions.push({ label: '#' + episodeId, value: String(episodeId) });
                     }
                 }
 
