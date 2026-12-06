@@ -8,12 +8,12 @@
 //! The contract under test
 //! (`openspec/changes/atareao-timestamp-helper/specs/plugin-blocks/timestamp-helper/spec.md`):
 //! - Requirement 1: the `block.json` manifest table and its `file:./…` assets,
-//! - Requirement 5: the four asset handles, their scope, `for_block`, empty
-//!   `deps`, `in_footer` and the shared-script ordering,
-//! - the MIME the plugin's static layer serves for every `src`.
+//! - Requirement 5: the asset handles, their scope, `for_block`, empty `deps`,
+//!   `in_footer` and the shared-script ordering.
 //!
-//! `blocks/timestamp-helper/` does not exist yet: every test below is expected
-//! to fail until the GREEN step ships the assets and the `BlockDef`.
+//! MIME types are not asserted here: `mime()` in
+//! `crates/wprs-runtime/src/server/assets.rs` is private, so this crate cannot
+//! reuse it without duplicating the table.
 
 use std::path::PathBuf;
 
@@ -52,19 +52,6 @@ fn asset_handle(asset: &Asset) -> &'static str {
     }
 }
 
-/// MIME type the plugin's static layer serves for an extension.
-///
-/// Mirrors `crates/wprs-runtime/src/server/assets.rs` (`fn mime`), the layer
-/// that answers `GET /wp-content/plugins/<slug>/<src>`.
-fn served_mime(src: &str) -> &'static str {
-    match src.rsplit('.').next() {
-        Some("js") => "application/javascript",
-        Some("css") => "text/css; charset=UTF-8",
-        Some("json") => "application/json",
-        _ => "application/octet-stream",
-    }
-}
-
 /// 1. Every asset declared by the contract must exist on disk.
 #[test]
 fn timestamp_block_assets_exist() {
@@ -73,6 +60,7 @@ fn timestamp_block_assets_exist() {
         "index.js",
         "timestamp.js",
         "view.js",
+        "editor.css",
         "style.css",
     ] {
         let path = asset_path(name);
@@ -156,10 +144,14 @@ fn timestamp_block_json_matches_contract() {
         Value::String("file:./index.js".to_string())
     );
     assert_eq!(
+        block["editorStyle"],
+        Value::String("file:./editor.css".to_string())
+    );
+    assert_eq!(
         block["style"],
         Value::String("file:./style.css".to_string())
     );
-    for name in ["index.js", "style.css"] {
+    for name in ["index.js", "editor.css", "style.css"] {
         assert!(
             asset_path(name).is_file(),
             "el manifiesto apunta a {} y debe existir",
@@ -168,9 +160,9 @@ fn timestamp_block_json_matches_contract() {
     }
 }
 
-/// 3. The four asset handles match the Requirement 5 table: exactly once each,
-///    with their kind, `src`, `scope`, `for_block`, empty `deps` and
-///    `in_footer`, and every `src` exists on disk.
+/// 3. The asset handles match the contract: exactly once each, with their kind,
+///    `src`, `scope`, `for_block`, empty `deps` and `in_footer`, and every
+///    `src` exists on disk.
 #[test]
 fn timestamp_assets_match_contract() {
     let assets = AtareaoFunctionalityPlugin::asset_defs();
@@ -187,6 +179,12 @@ fn timestamp_assets_match_contract() {
             "atareao-timestamp-editor-script",
             true,
             "blocks/timestamp-helper/index.js",
+            AssetScope::Editor,
+        ),
+        (
+            "atareao-timestamp-editor-style",
+            false,
+            "blocks/timestamp-helper/editor.css",
             AssetScope::Editor,
         ),
         (
@@ -261,27 +259,27 @@ fn timestamp_shared_script_precedes_editor_and_view_scripts() {
     );
 }
 
-/// 5. Every `src` is served by the plugin's static layer with the MIME type
-///    derived from its extension.
+/// 5. Every `src` is readable from disk and the manifest stays valid JSON.
+///
+/// MIME is intentionally not checked: the runtime's `mime()` is private, so
+/// asserting it here would only duplicate its table.
 #[test]
-fn timestamp_assets_are_served_with_expected_mime() {
-    let cases = [
-        (
-            "blocks/timestamp-helper/timestamp.js",
-            "application/javascript",
-        ),
-        ("blocks/timestamp-helper/index.js", "application/javascript"),
-        ("blocks/timestamp-helper/view.js", "application/javascript"),
-        (
-            "blocks/timestamp-helper/style.css",
-            "text/css; charset=UTF-8",
-        ),
+fn timestamp_assets_are_readable_and_manifest_is_json() {
+    let sources = [
+        "blocks/timestamp-helper/timestamp.js",
+        "blocks/timestamp-helper/index.js",
+        "blocks/timestamp-helper/view.js",
+        "blocks/timestamp-helper/editor.css",
+        "blocks/timestamp-helper/style.css",
     ];
 
-    for (src, expected) in cases {
+    for src in sources {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(src);
         let body = std::fs::read(&path).unwrap_or_else(|e| panic!("falta {}: {e}", path.display()));
         assert!(!body.is_empty(), "{src} no debe estar vacío");
-        assert_eq!(served_mime(src), expected, "{src}: MIME servido");
     }
+
+    let manifest = read_asset("block.json");
+    serde_json::from_str::<Value>(&manifest)
+        .unwrap_or_else(|e| panic!("block.json debe ser JSON válido: {e}"));
 }

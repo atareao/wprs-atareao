@@ -22,6 +22,7 @@ El manifiesto DEBE cumplir:
 | `attributes.timezone` | `{ "type": "string", "default": "UTC" }` |
 | `supports.html` | `false` |
 | `editorScript` | `file:./index.js` |
+| `editorStyle` | `file:./editor.css` |
 | `style` | `file:./style.css` |
 
 #### Scenario: Bloque registrado correctamente
@@ -40,15 +41,15 @@ Contrato de salida:
 ```html
 <div class="atareao-timestamp-helper" data-timestamp="1704067200" data-format="human" data-timezone="UTC">
   <dl class="atareao-timestamp-helper-formats">
-    <li data-format="unix"><dt>Unix</dt><dd><time datetime="1704067200">1704067200</time></dd></li>
-    <li data-format="iso"><dt>ISO 8601</dt><dd><time datetime="2024-01-01T00:00:00Z">2024-01-01T00:00:00Z</time></dd></li>
-    <li data-format="rfc2822"><dt>RFC 2822</dt><dd><time datetime="2024-01-01T00:00:00Z">Mon, 01 Jan 2024 00:00:00 +0000</time></dd></li>
-    <li data-format="human" data-primary="true"><dt>Relativo</dt><dd><time datetime="2024-01-01T00:00:00Z">hace 2 años</time></dd></li>
+    <div data-format="unix"><dt>Unix</dt><dd><time datetime="2024-01-01T00:00:00Z">1704067200</time></dd></div>
+    <div data-format="iso"><dt>ISO 8601</dt><dd><time datetime="2024-01-01T00:00:00Z">2024-01-01T00:00:00Z</time></dd></div>
+    <div data-format="rfc2822"><dt>RFC 2822</dt><dd><time datetime="2024-01-01T00:00:00Z">Mon, 01 Jan 2024 00:00:00 +0000</time></dd></div>
+    <div data-format="human" data-primary="true"><dt>Relativo</dt><dd><time datetime="2024-01-01T00:00:00Z">hace 2 años</time></dd></div>
   </dl>
 </div>
 ```
 
-El atributo `format` DEBE limitarse a marcar la fila principal (`data-primary="true"`); las cuatro filas se emiten siempre.
+El atributo `format` DEBE limitarse a marcar la fila principal (`data-primary="true"`); las cuatro filas se emiten siempre. Cada fila DEBE ser un `<div>` envoltorio con sus `<dt>`/`<dd>` (un `<li>` hijo directo de `<dl>` es HTML inválido) y el `datetime` de todo `<time>` DEBE ser ISO 8601, nunca el entero unix.
 
 #### Scenario: Timestamp fijo en UTC (Scenario 5 del change de migración)
 - **Given** el bloque con `timestamp=1704067200`, `format=human`, `timezone=UTC`
@@ -84,6 +85,7 @@ El parseo de atributos DEBE ser total: nunca entra en pánico y nunca permite in
 - `timestamp` fraccionario → truncado hacia cero; negativo → válido (fechas pre-1970).
 - `timestamp` fuera del rango representable → saturación a `MIN_TIMESTAMP`/`MAX_TIMESTAMP`.
 - `timezone` ausente, cadena vacía o no IANA → `UTC`; el `data-timezone` emitido es el nombre canónico.
+- La saturación DEBE aplicarse **antes** de convertir a la zona: ninguna combinación de timestamp saturado (`MIN/MAX_TIMESTAMP`) con una TZ IANA válida puede entrar en pánico; si el desplazamiento local se sale del rango representable, la fecha se recorta a una ventana segura y se emite la representación del borde.
 - `format` fuera del enum o de tipo incorrecto → `human`.
 
 #### Scenario: Atributos basura
@@ -126,23 +128,24 @@ La implementación JS (`blocks/timestamp-helper/timestamp.js`) DEBE producir exa
 
 ### Requirement: Contrato de Assets
 
-El plugin DEBE declarar exactamente estos handles, todos con `for_block = Some("atareao/timestamp-helper")`:
+El plugin DEBE declarar exactamente estos cinco handles, todos con `for_block = Some("atareao/timestamp-helper")`:
 
 | handle | tipo | src | scope |
 |---|---|---|---|
 | `atareao-timestamp-timestamp` | Script | `blocks/timestamp-helper/timestamp.js` | `Both` |
 | `atareao-timestamp-editor-script` | Script | `blocks/timestamp-helper/index.js` | `Editor` |
+| `atareao-timestamp-editor-style` | Style | `blocks/timestamp-helper/editor.css` | `Editor` |
 | `atareao-timestamp-view-script` | Script | `blocks/timestamp-helper/view.js` | `Front` |
 | `atareao-timestamp-style` | Style | `blocks/timestamp-helper/style.css` | `Both` |
 
-Todos los scripts DEBEN declarar `deps: &[]` (el printer de tema clásico rechaza dependencias) y `in_footer: true`; `timestamp.js` DEBE aparecer antes que `editor-script` y `view-script` en el vector de assets.
+Todos los scripts y estilos DEBEN declarar `deps: &[]` (el printer de tema clásico rechaza dependencias) y `in_footer: true`; `timestamp.js` DEBE aparecer antes que `editor-script`, `editor-style` y `view-script` en el vector de assets.
 
 #### Scenario: Assets definidos con scopes correctos
 - **Given** el plugin `atareao-functionality`
 - **When** se enumeran sus assets
-- **Then** los cuatro handles de la tabla existen una sola vez, con su `src`, `scope` y `for_block`
+- **Then** los cinco handles de la tabla existen una sola vez, con su `src`, `scope` y `for_block`
 - **And** el índice de `atareao-timestamp-timestamp` es menor que el de `atareao-timestamp-editor-script` y el de `atareao-timestamp-view-script`
-- **And** cada `src` existe en disco y, servido por el plugin, responde con el MIME del runtime (`application/javascript` para scripts, `text/css; charset=UTF-8` para estilos, según `crates/wprs-runtime/src/server/assets.rs`)
+- **And** cada `src` existe en disco y no está vacío, y `block.json` parsea como JSON (el MIME lo garantiza el runtime por extensión, `crates/wprs-runtime/src/server/assets.rs`)
 
 ### Requirement: Editor y refresco en cliente
 

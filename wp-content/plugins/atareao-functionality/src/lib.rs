@@ -276,6 +276,13 @@ impl AtareaoFunctionalityPlugin {
                 for_block: Some("atareao/timestamp-helper"),
             }),
             Asset::Style(StyleAsset {
+                handle: "atareao-timestamp-editor-style",
+                src: "blocks/timestamp-helper/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Style(StyleAsset {
                 handle: "atareao-timestamp-style",
                 src: "blocks/timestamp-helper/style.css",
                 deps: &[],
@@ -579,6 +586,7 @@ mod tests {
                 "atareao-crontab-helper-view-script",
                 "atareao-timestamp-timestamp",
                 "atareao-timestamp-editor-script",
+                "atareao-timestamp-editor-style",
                 "atareao-timestamp-style",
                 "atareao-timestamp-view-script",
             ]

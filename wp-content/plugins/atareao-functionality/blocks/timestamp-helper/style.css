@@ -2,8 +2,9 @@
  * Bloque Timestamp Helper — estilos (front + editor).
  *
  * Porta el markup SSR: `.atareao-timestamp-helper` → `.atareao-timestamp-helper-formats`
- * (lista de definición con `dt`/`dd` en línea) y la fila principal marcada con
- * `.atareao-timestamp-helper-primary` / `data-primary="true"`.
+ * (lista de definición con una fila `<div>` por formato y `dt`/`dd` en línea) y
+ * la fila principal marcada con `.atareao-timestamp-helper-primary` /
+ * `data-primary="true"`.
  *
  * Tokens propios con fallback a las variables del tema; los colores salen de
  * presets de WordPress o de `currentColor`, nunca de valores fijos.
@@ -41,10 +42,10 @@
     gap: var(--tsh-gap);
     margin: 0;
     padding: 0;
-    list-style: none;
 }
 
-.atareao-timestamp-helper-formats > li {
+/* Cada formato es una fila `<div>` con su `dt` y su `dd`. */
+.atareao-timestamp-helper-formats > div {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -75,14 +76,14 @@
 
 /* Fila principal: fondo suave y peso alto, sin mover el layout. */
 .atareao-timestamp-helper-primary,
-.atareao-timestamp-helper-formats > li[data-primary="true"] {
+.atareao-timestamp-helper-formats > div[data-primary="true"] {
     padding-inline: 0.5rem;
     border-radius: calc(var(--tsh-radius) / 2);
     background: var(--tsh-surface);
 }
 
 .atareao-timestamp-helper-primary dd,
-.atareao-timestamp-helper-formats > li[data-primary="true"] dd {
+.atareao-timestamp-helper-formats > div[data-primary="true"] dd {
     font-weight: 600;
 }
 
@@ -92,7 +93,7 @@
         --tsh-padding: 0.75rem;
     }
 
-    .atareao-timestamp-helper-formats > li {
+    .atareao-timestamp-helper-formats > div {
         flex-direction: column;
         gap: 0.1rem;
     }
@@ -114,11 +115,11 @@
     }
 
     .atareao-timestamp-helper-primary,
-    .atareao-timestamp-helper-formats > li[data-primary="true"] {
+    .atareao-timestamp-helper-formats > div[data-primary="true"] {
         background: transparent;
     }
 
-    .atareao-timestamp-helper-formats > li {
+    .atareao-timestamp-helper-formats > div {
         break-inside: avoid;
     }
 }

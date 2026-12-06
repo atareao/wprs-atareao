@@ -29,6 +29,15 @@
     /** Días de la semana, solo para el fallback UTC sin `Intl`. */
     var DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+    /** `GMT+05:45` → signo, horas y minutos (regex fuera del bucle de `Intl`). */
+    var OFFSET_RE = /([+-])(\d{2}):(\d{2})$/;
+
+    /**
+     * Literal decimal admitido por `str::parse::<f64>()`: hex, `Infinity`,
+     * `NaN` y texto suelto quedan fuera, igual que en Rust.
+     */
+    var DECIMAL_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
     /**
      * Escalera de unidades relativas: cada escalón se evalúa solo si el
      * anterior no se cumplió (umbrales excluyentes y monótonos).
@@ -55,6 +64,13 @@
             text = '0' + text;
         }
         return text;
+    }
+
+    /** Año ISO con al menos cuatro dígitos, conservando el signo (`-0001`). */
+    function formatYear(value) {
+        var year = Number(value);
+        var text = pad(Math.abs(year), 4);
+        return year < 0 ? '-' + text : text;
     }
 
     /**
@@ -159,16 +175,43 @@
             };
         }
 
-        return {
-            timeZone: timeZone,
-            year: found.year,
+        // Algunos motores emiten "24" a medianoche pese a `hourCycle: h23`.
+        // No basta con forzar "00": el día (y el día de la semana) irían un
+        // paso por detrás, así que se rueda el día sobre los componentes ya
+        // normalizados, en UTC para no volver a leer la zona.
+        var roll = {
+            year: formatYear(found.year),
             month: pad(found.month, 2),
             day: pad(found.day, 2),
-            // Algunos motores emiten "24" a medianoche pese a `hourCycle: h23`.
-            hour: found.hour === '24' ? '00' : pad(found.hour, 2),
+            hour: pad(found.hour, 2),
+            weekday: found.weekday
+        };
+
+        if (Number(found.hour) >= 24) {
+            var rolled = new Date(0);
+            rolled.setUTCFullYear(
+                Number(found.year),
+                Number(found.month) - 1,
+                Number(found.day) + 1
+            );
+            roll = {
+                year: formatYear(rolled.getUTCFullYear()),
+                month: pad(rolled.getUTCMonth() + 1, 2),
+                day: pad(rolled.getUTCDate(), 2),
+                hour: '00',
+                weekday: DAY_NAMES[rolled.getUTCDay()]
+            };
+        }
+
+        return {
+            timeZone: timeZone,
+            year: roll.year,
+            month: roll.month,
+            day: roll.day,
+            hour: roll.hour,
             minute: pad(found.minute, 2),
             second: pad(found.second, 2),
-            weekday: found.weekday
+            weekday: roll.weekday
         };
     }
 
@@ -200,7 +243,7 @@
                 if (name === 'GMT' || name === 'UTC') {
                     return '';
                 }
-                var match = /([+-])(\d{2}):(\d{2})$/.exec(name);
+                var match = OFFSET_RE.exec(name);
                 if (match) {
                     // `+00:00` (UTC con algunas versiones de ICU) equivale a `GMT`.
                     var hours = Number(match[2]) + Number(match[3]) / 60;
@@ -271,20 +314,31 @@
 
     /**
      * Entero Unix truncado hacia cero; basura → 0.
+     *
+     * Mismo contrato que `str::parse::<f64>()` en Rust: solo literales
+     * decimales (`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`) sobreviven al
+     * `trim()`. Hex (`0x10`), `Infinity`, `NaN` y `"123abc"` → 0. `-0` se
+     * normaliza a `0`.
      * @param {unknown} value
      * @returns {number}
      */
     function toUnix(value) {
-        var number;
-        if (typeof value === 'number') {
-            number = value;
-        } else if (typeof value === 'string') {
-            number = parseFloat(value);
-        } else {
+        if (typeof value !== 'number' && typeof value !== 'string') {
             return 0;
         }
 
-        if (!isFinite(number)) {
+        var number;
+        if (typeof value === 'string') {
+            var text = value.trim();
+            if (!DECIMAL_RE.test(text)) {
+                return 0;
+            }
+            number = Number(text);
+        } else {
+            number = value;
+        }
+
+        if (!Number.isFinite(number)) {
             return 0;
         }
 

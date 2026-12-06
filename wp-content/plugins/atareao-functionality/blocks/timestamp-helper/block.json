@@ -16,5 +16,6 @@
     "timezone": { "type": "string", "default": "UTC" }
   },
   "editorScript": "file:./index.js",
+  "editorStyle": "file:./editor.css",
   "style": "file:./style.css"
 }

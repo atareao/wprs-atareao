@@ -26,9 +26,18 @@ use chrono_tz::Tz;
 use wprs_php::{Key, PhpArray, Value};
 
 /// Lowest timestamp `chrono` can represent (`DateTime::<Utc>::MIN_UTC`).
-pub const MIN_TIMESTAMP: i64 = -8_334_601_228_800;
+pub const MIN_TIMESTAMP: i64 = DateTime::<Utc>::MIN_UTC.timestamp();
 /// Highest timestamp `chrono` can represent (`DateTime::<Utc>::MAX_UTC`).
-pub const MAX_TIMESTAMP: i64 = 8_210_266_876_799;
+pub const MAX_TIMESTAMP: i64 = DateTime::<Utc>::MAX_UTC.timestamp();
+
+/// Safety margin kept between a saturated timestamp and the representable
+/// bounds before converting to a zone.
+///
+/// `DateTime::with_timezone` shifts the instant by the zone offset and panics
+/// when the result leaves `chrono`'s range (`Local time out of range for
+/// NaiveDateTime`). IANA offsets stay within ±14 h, so two days of margin cover
+/// every valid zone; the Unix representation is still the requested timestamp.
+const ZONE_MARGIN: i64 = 2 * DAY;
 
 /// `block.json` key of the timestamp, kept in one place for the PHP bridge.
 const ATTR_TIMESTAMP: &str = "timestamp";
@@ -297,7 +306,12 @@ fn zoned_datetime(ts_unix: i64, zone: Tz) -> DateTime<Tz> {
 pub fn render_timestamp_html_with_now(attrs: &TimestampHelperAttributes, now_unix: i64) -> String {
     let timestamp = attrs.timestamp.clamp(MIN_TIMESTAMP, MAX_TIMESTAMP);
     let zone = attrs.timezone;
-    let zoned = zoned_datetime(timestamp, zone);
+    // Clamp into the safe window *before* shifting to the zone: a saturated
+    // timestamp plus a positive/negative offset would leave `chrono`'s range
+    // and panic. The Unix value below still uses `timestamp`, so the displayed
+    // seconds remain the requested (clamped) instant.
+    let safe_timestamp = timestamp.clamp(MIN_TIMESTAMP + ZONE_MARGIN, MAX_TIMESTAMP - ZONE_MARGIN);
+    let zoned = zoned_datetime(safe_timestamp, zone);
     let iso = zoned.to_rfc3339_opts(SecondsFormat::Secs, true);
     // `to_rfc2822` is not used: chrono 0.4.45 writes a non-padded day
     // (`Mon, 1 Jan 2024`), while the block contract asks for the RFC 2822
@@ -312,12 +326,14 @@ pub fn render_timestamp_html_with_now(attrs: &TimestampHelperAttributes, now_uni
 
     let mut rows = String::new();
     for (format, label) in TimestampFormat::ROWS {
-        // The Unix row carries the raw seconds; the rest share the ISO instant.
-        let (datetime, value) = match format {
-            TimestampFormat::Unix => (unix.as_str(), unix.as_str()),
-            TimestampFormat::Iso => (iso.as_str(), iso.as_str()),
-            TimestampFormat::Rfc2822 => (iso.as_str(), rfc2822.as_str()),
-            TimestampFormat::Human => (iso.as_str(), human.as_str()),
+        // Every `<time>` carries the ISO instant (never the raw seconds); only
+        // the Unix row's text is the integer. Each row is a `<div>` wrapper:
+        // a `<li>` as a direct child of `<dl>` is invalid HTML.
+        let value = match format {
+            TimestampFormat::Unix => unix.as_str(),
+            TimestampFormat::Iso => iso.as_str(),
+            TimestampFormat::Rfc2822 => rfc2822.as_str(),
+            TimestampFormat::Human => human.as_str(),
         };
         let primary = if format == attrs.format {
             " class=\"atareao-timestamp-helper-primary\" data-primary=\"true\""
@@ -325,8 +341,8 @@ pub fn render_timestamp_html_with_now(attrs: &TimestampHelperAttributes, now_uni
             ""
         };
         rows.push_str(&format!(
-            "<li data-format=\"{slug}\"{primary}><dt>{label}</dt>\
-             <dd><time datetime=\"{datetime}\">{value}</time></dd></li>",
+            "<div data-format=\"{slug}\"{primary}><dt>{label}</dt>\
+             <dd><time datetime=\"{iso}\">{value}</time></dd></div>",
             slug = format.slug(),
         ));
     }
@@ -357,14 +373,18 @@ fn now_unix() -> i64 {
 /// Converts the block's `attrs` (`PhpArray`) to JSON with the `block.json`
 /// keys (`timestamp`, `format`, `timezone`).
 ///
-/// Accepts `Value::String` and `Value::Int`; `timestamp` becomes a JSON number
-/// when it parses as one. Anything else is omitted so the Rust defaults apply.
+/// Accepts `Value::String`, `Value::Int` and `Value::Float` (the bridge's
+/// representation of PHP decimals); `timestamp` becomes a JSON number when it
+/// parses as one. Anything else is omitted so the Rust defaults apply.
 pub fn php_attrs_to_json(attrs: &PhpArray) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for name in [ATTR_TIMESTAMP, ATTR_FORMAT, ATTR_TIMEZONE] {
         let raw = match attrs.get(&Key::from_bytes(name.as_bytes().to_vec())) {
             Some(Value::String(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
             Some(Value::Int(int)) => int.to_string(),
+            // PHP has no separate integer type in the bridge: `-86400.9`
+            // arrives as `Float` and must survive to the renderer.
+            Some(Value::Float(float)) => float.to_string(),
             _ => continue,
         };
         let value = if name == ATTR_TIMESTAMP {
@@ -415,29 +435,23 @@ mod tests {
     /// Reference clock used by the render tests: 2026-12-06T00:00:00Z.
     const NOW: i64 = 1_796_515_200;
 
-    /// `data-format` slugs of the `<li>` rows, in document order.
+    /// `data-format` slugs of the `<div data-format="…">` rows, in document
+    /// order (the outer block wrapper uses `<div class=…>`, so it is skipped).
     fn row_formats(html: &str) -> Vec<&str> {
-        html.split("<li ")
+        html.split("<div data-format=\"")
             .skip(1)
-            .filter_map(|chunk| {
-                let tag = chunk.split('>').next()?;
-                let rest = tag.split("data-format=\"").nth(1)?;
-                rest.split('"').next()
-            })
+            .filter_map(|chunk| chunk.split('"').next())
             .collect()
     }
 
     /// `data-format` slugs of the rows that carry `data-primary="true"`.
     fn primary_formats(html: &str) -> Vec<&str> {
-        html.split("<li ")
+        html.split("<div data-format=\"")
             .skip(1)
             .filter_map(|chunk| {
+                let slug = chunk.split('"').next()?;
                 let tag = chunk.split('>').next()?;
-                if !tag.contains("data-primary=\"true\"") {
-                    return None;
-                }
-                let rest = tag.split("data-format=\"").nth(1)?;
-                rest.split('"').next()
+                tag.contains("data-primary=\"true\"").then_some(slug)
             })
             .collect()
     }
@@ -670,6 +684,72 @@ mod tests {
 
         assert!(html.contains(">-86400<"));
         assert!(html.contains("1969-12-31T00:00:00Z"));
+    }
+
+    /// Saturated timestamps shifted to extreme IANA zones must not panic: the
+    /// zone clamp keeps `with_timezone` inside `chrono`'s range while the Unix
+    /// row and `data-timestamp` still show the requested bound.
+    #[test]
+    fn render_timestamp_html_with_saturated_timestamps_never_panics() {
+        for zone in [
+            Tz::Europe__Madrid,
+            Tz::America__New_York,
+            Tz::Pacific__Kiritimati,
+        ] {
+            for timestamp in [MIN_TIMESTAMP, MAX_TIMESTAMP] {
+                let attrs = TimestampHelperAttributes {
+                    timestamp,
+                    format: TimestampFormat::Human,
+                    timezone: zone,
+                };
+                let html = render_timestamp_html_with_now(&attrs, NOW);
+
+                assert_eq!(
+                    row_formats(&html),
+                    ["unix", "iso", "rfc2822", "human"],
+                    "zona = {zone}, timestamp = {timestamp}"
+                );
+                assert!(
+                    html.contains(&format!("data-timestamp=\"{timestamp}\"")),
+                    "data-timestamp debe seguir siendo {timestamp} (zona = {zone})"
+                );
+                assert!(
+                    html.contains(&format!(">{timestamp}<")),
+                    "la fila unix debe seguir mostrando {timestamp} (zona = {zone})"
+                );
+            }
+        }
+    }
+
+    /// The PHP bridge delivers decimals as `Value::Float`; dropping them used
+    /// to render the epoch instead of the requested (fractional) instant.
+    #[test]
+    fn php_attrs_to_json_keeps_float_timestamps() {
+        let cases = [
+            (Value::Float(-86_400.9), "-86400".to_string()),
+            (Value::Float(1e30), MAX_TIMESTAMP.to_string()),
+            (Value::Int(-86_400), "-86400".to_string()),
+        ];
+
+        for (raw, expected) in cases {
+            let mut attrs = PhpArray::new();
+            attrs.insert(Key::from_bytes(b"timestamp".to_vec()), raw);
+            let html = render_timestamp_html_with_now(
+                &parse_timestamp_attributes(&php_attrs_to_json(&attrs)),
+                NOW,
+            );
+
+            assert!(
+                html.contains(&format!("data-timestamp=\"{expected}\"")),
+                "timestamp PHP = {:?}: se esperaba {expected}",
+                attrs.get_bytes(b"timestamp")
+            );
+            assert!(
+                html.contains(&format!(">{expected}<")),
+                "la fila unix debe mostrar {expected} (timestamp PHP = {:?})",
+                attrs.get_bytes(b"timestamp")
+            );
+        }
     }
 
     /// The callback must be hooked on the block's dynamic render filter.

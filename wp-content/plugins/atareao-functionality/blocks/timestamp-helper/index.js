@@ -35,6 +35,12 @@
 
     var TEXTDOMAIN = 'atareao-functionality';
 
+    // Cotas representables de `chrono`, idénticas a `MIN_TIMESTAMP` y
+    // `MAX_TIMESTAMP` en `src/timestamp_helper.rs`: la vista previa satura
+    // donde satura el SSR, sin divergencias en los extremos.
+    var TS_MIN = -8334601228800;
+    var TS_MAX = 8210266876799;
+
     var ATTRIBUTES = {
         timestamp: { type: 'number', default: 0 },
         format: {
@@ -69,13 +75,17 @@
         return api;
     }
 
-    /** Entero acotado a [min, max]; `fallback` si no es numérico. */
+    /**
+     * Entero truncado hacia cero y acotado a [min, max]; `fallback` si no es
+     * numérico. Mismo criterio que `clamp_timestamp` en Rust.
+     */
     function clampInt(value, min, max, fallback) {
-        var parsed = typeof value === 'number' ? value : parseInt(value, 10);
-        if (!isFinite(parsed)) {
+        var parsed = typeof value === 'number' ? value : Number(value);
+        if (!Number.isFinite(parsed)) {
             return fallback;
         }
-        return Math.min(max, Math.max(min, Math.floor(parsed)));
+        var truncated = parsed < 0 ? Math.ceil(parsed) : Math.floor(parsed);
+        return Math.min(max, Math.max(min, truncated));
     }
 
     /** Formato del bloque o `human` si el atributo viene corrupto. */
@@ -88,7 +98,11 @@
         return 'human';
     }
 
-    /** Campo numérico con soporte para NumberControl y fallback TextControl. */
+    /**
+     * Campo numérico con soporte para NumberControl y fallback TextControl.
+     * Recibe `min`/`max` reales (`TS_MIN`/`TS_MAX`) para que el propio input
+     * acote lo que el usuario teclea.
+     */
     function renderNumberField(props) {
         if (NumberControl) {
             return el(NumberControl, props);
@@ -97,6 +111,7 @@
             label: props.label,
             help: props.help,
             type: 'number',
+            step: 1,
             min: props.min,
             max: props.max,
             value: String(props.value),
@@ -106,10 +121,13 @@
         });
     }
 
-    /** Valor visible y `datetime` de cada fila (igual que el SSR). */
+    /**
+     * Valor visible y `datetime` de cada fila (igual que el SSR): el `datetime`
+     * siempre es ISO 8601, también en la fila unix, nunca el entero.
+     */
     function rowValue(slug, formats) {
         if (slug === 'unix') {
-            return { text: String(formats.unix), datetime: String(formats.unix) };
+            return { text: String(formats.unix), datetime: formats.iso };
         }
         if (slug === 'iso') {
             return { text: formats.iso, datetime: formats.iso };
@@ -134,8 +152,8 @@
 
             var timestamp = clampInt(
                 attributes.timestamp,
-                -8640000000000,
-                8640000000000,
+                TS_MIN,
+                TS_MAX,
                 0
             );
             var timezone = typeof attributes.timezone === 'string'
@@ -143,9 +161,11 @@
                 : 'UTC';
             var format = safeFormat(attributes.format);
 
-            // Memoizado: teclear en `timezone` sin salir del campo no debe
-            // recalcular con `Intl` en cada pulsación. `useMemo` va antes de
-            // cualquier early-return para no romper el orden de hooks.
+            // Memoizado: evita recalcular con `Intl` en re-renders que no
+            // cambian `timestamp`, `timezone` ni `format` (seleccionar el
+            // bloque, abrir paneles). Sí depende de la zona: cada pulsación
+            // en el campo recalcula. `useMemo` va antes de cualquier
+            // early-return para no romper el orden de hooks.
             var formats = useMemo(function () {
                 var api = timestampApi();
                 if (!api) {
@@ -180,8 +200,11 @@
                             TEXTDOMAIN
                         ),
                         value: timestamp,
+                        min: TS_MIN,
+                        max: TS_MAX,
+                        step: 1,
                         onChange: function (value) {
-                            setAttributes({ timestamp: clampInt(value, -8640000000000, 8640000000000, 0) });
+                            setAttributes({ timestamp: clampInt(value, TS_MIN, TS_MAX, 0) });
                         }
                     }),
                     el(SelectControl, {
@@ -213,6 +236,8 @@
 
             var preview = null;
             if (formats) {
+                // `<div>` dentro de `<dl>`: un `<li>` hijo directo de `<dl>`
+                // es HTML inválido (Requirement 2 de la spec).
                 preview = el(
                     'dl',
                     { className: 'atareao-timestamp-helper-formats' },
@@ -220,7 +245,7 @@
                         var value = rowValue(row.slug, formats);
                         var isPrimary = formats.primary === row.slug;
                         return el(
-                            'li',
+                            'div',
                             {
                                 key: 'row-' + row.slug,
                                 'data-format': row.slug,

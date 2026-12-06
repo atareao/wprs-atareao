@@ -65,6 +65,31 @@ test('toUnix trunca hacia cero y devuelve enteros', () => {
     assert.equal(timestamp.toUnix(-86400.9), -86400);
 });
 
+test('toUnix usa `Number` (no `parseFloat`) y normaliza `-0`', () => {
+    // Rust: `"123abc".parse::<f64>()` falla → 0; `parseFloat` daría 123.
+    assert.equal(timestamp.toUnix('123abc'), 0);
+    assert.equal(timestamp.toUnix('  '), 0);
+    assert.equal(timestamp.toUnix(' 123 '), 123);
+    assert.equal(timestamp.toUnix(Number.POSITIVE_INFINITY), 0);
+    assert.equal(timestamp.toUnix(Number.NaN), 0);
+    // `-0` no debe filtrarse como `Object.is(-0, 0) === false`.
+    assert.ok(Object.is(timestamp.toUnix(-0.4), 0));
+    assert.ok(Object.is(timestamp.toUnix('-0.4'), 0));
+});
+
+test('toUnix solo acepta literales decimales, igual que `parse::<f64>`', () => {
+    // `Number('0x10')` daría 16; `f64::from_str` en Rust lo rechaza → 0.
+    assert.equal(timestamp.toUnix('0x10'), 0);
+    assert.equal(timestamp.toUnix('Infinity'), 0);
+    assert.equal(timestamp.toUnix('-Infinity'), 0);
+    assert.equal(timestamp.toUnix('NaN'), 0);
+    assert.equal(timestamp.toUnix('1e3'), 1000);
+    assert.equal(timestamp.toUnix(' 123 '), 123);
+    assert.equal(timestamp.toUnix('.9'), 0);   // `.9` es válido en Rust → trunca a 0
+    assert.equal(timestamp.toUnix('1_000'), 0);
+    assert.equal(timestamp.toUnix('+1.9'), 1);
+});
+
 test('toIso respeta la zona IANA y cae a UTC si es inválida', () => {
     assert.equal(timestamp.toIso(1704067200, 'UTC'), '2024-01-01T00:00:00Z');
     assert.equal(
@@ -84,6 +109,74 @@ test('toRfc2822 respeta la zona IANA', () => {
         timestamp.toRfc2822(1704067200, 'Europe/Madrid'),
         'Mon, 01 Jan 2024 01:00:00 +0100'
     );
+});
+
+test('los offsets no enteros se emiten con sus minutos (+05:45)', () => {
+    // Asia/Kathmandu: UTC+05:45, el caso que rompía un offset en horas.
+    assert.equal(
+        timestamp.toIso(1704067200, 'Asia/Kathmandu'),
+        '2024-01-01T05:45:00+05:45'
+    );
+    assert.equal(
+        timestamp.toRfc2822(1704067200, 'Asia/Kathmandu'),
+        'Mon, 01 Jan 2024 05:45:00 +0545'
+    );
+});
+
+test('los offsets negativos con minutos se emiten con su signo (-03:30)', () => {
+    // America/St_Johns en invierno: UTC-03:30.
+    assert.equal(
+        timestamp.toIso(1704067200, 'America/St_Johns'),
+        '2023-12-31T20:30:00-03:30'
+    );
+    assert.equal(
+        timestamp.toRfc2822(1704067200, 'America/St_Johns'),
+        'Sun, 31 Dec 2023 20:30:00 -0330'
+    );
+});
+
+test('sin `longOffset` el offset se calcula por delta y no cambia el ISO', () => {
+    const Original = Intl.DateTimeFormat;
+
+    // Simula un motor sin `timeZoneName: "longOffset"`.
+    class NoLongOffset extends Original {
+        constructor(locale, options) {
+            super(locale, options);
+            this.__options = options || {};
+        }
+
+        formatToParts(date) {
+            if (this.__options.timeZoneName === 'longOffset') {
+                throw new RangeError('longOffset no soportado');
+            }
+            return super.formatToParts(date);
+        }
+    }
+
+    // Invierno (+01:00) y verano (+02:00) de Europe/Madrid.
+    const expected = [
+        [1704067200, '2024-01-01T01:00:00+01:00'],
+        [1720000000, '2024-07-03T11:46:40+02:00']
+    ];
+
+    Intl.DateTimeFormat = NoLongOffset;
+    try {
+        // El monkey-patch es efectivo: el camino `longOffset` ahora lanza.
+        assert.throws(
+            () => new Intl.DateTimeFormat('en-US', {
+                timeZoneName: 'longOffset'
+            }).formatToParts(new Date(1704067200 * 1000)),
+            RangeError
+        );
+
+        for (const [ts, iso] of expected) {
+            assert.equal(timestamp.toIso(ts, 'Europe/Madrid'), iso);
+            assert.equal(timestamp.toRfc2822(ts, 'Europe/Madrid').slice(-5),
+                iso.slice(-6).replace(':', ''));
+        }
+    } finally {
+        Intl.DateTimeFormat = Original;
+    }
 });
 
 test('formatAll devuelve las cuatro representaciones y la principal', () => {
