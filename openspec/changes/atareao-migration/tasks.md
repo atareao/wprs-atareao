@@ -136,9 +136,9 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [x] **T3.10** Test: valid expr → preview next 5 runs; invalid → error
 
 ### 3.4 Timestamp Helper Block
-- [ ] **T3.11** `blocks/timestamp-helper/block.json` + `index.js` + `style.css`
-- [ ] **T3.12** Client-side multi-format display
-- [ ] **T3.13** Test: timestamp → shows unix/iso/rfc2822/human
+- [x] **T3.11** `blocks/timestamp-helper/block.json` + `index.js` + `style.css`
+- [x] **T3.12** Client-side multi-format display
+- [x] **T3.13** Test: timestamp → shows unix/iso/rfc2822/human
 
 ### 3.5 Validation
 - [ ] **T3.14** All 4 blocks appear in Block Inserter

@@ -3213,6 +3213,8 @@ dependencies = [
 name = "wprs-plugin-atareao-functionality"
 version = "2.0.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

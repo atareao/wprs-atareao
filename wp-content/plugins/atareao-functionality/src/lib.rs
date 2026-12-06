@@ -51,6 +51,7 @@ pub mod opengist;
 pub mod podcast_player;
 pub mod rest_fields;
 pub mod rewrites;
+pub mod timestamp_helper;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -103,6 +104,7 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
         admin_pages::register(cx);
         opengist::register_opengist_render_callback(cx);
         crontab_helper::register_crontab_render_callback(cx);
+        timestamp_helper::register_timestamp_render_callback(cx);
     }
 
     fn post_types(&self) -> Vec<PostTypeDef> {
@@ -127,10 +129,29 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 plugin_slug: String::new(),
                 dynamic: true,
             },
+            BlockDef {
+                name: "atareao/timestamp-helper",
+                json: include_str!("../blocks/timestamp-helper/block.json"),
+                dir: "blocks/timestamp-helper",
+                // The SDK overwrites this with `PluginMeta::slug` at aggregation.
+                plugin_slug: String::new(),
+                dynamic: true,
+            },
         ]
     }
 
     fn assets(&self) -> Vec<Asset> {
+        Self::asset_defs()
+    }
+}
+
+impl AtareaoFunctionalityPlugin {
+    /// Assets contributed by the plugin, independent of the host context.
+    ///
+    /// [`Plugin::assets`] delegates here: the list depends only on the plugin
+    /// and not on `C`, so exposing it context-free lets integration tests check
+    /// the asset contract without building a runtime `Ctx`.
+    pub fn asset_defs() -> Vec<Asset> {
         vec![
             Asset::Script(ScriptAsset {
                 handle: "atareao-opengist-editor-script",
@@ -233,6 +254,49 @@ impl<C: AtareaoContext + 'static> Plugin<C> for AtareaoFunctionalityPlugin {
                 in_footer: true,
                 scope: AssetScope::Front,
                 for_block: Some("atareao/crontab-helper"),
+            }),
+            // `atareao/timestamp-helper`: the shared `timestamp.js` runs before
+            // the editor and the view script. No script declares `deps` here
+            // either (classic-theme printer), so insertion order is the
+            // dependency and `timestamp.js` comes first on purpose.
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-timestamp",
+                src: "blocks/timestamp-helper/timestamp.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Both,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-editor-script",
+                src: "blocks/timestamp-helper/index.js",
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-timestamp-editor-style",
+                src: "blocks/timestamp-helper/editor.css",
+                deps: &[],
+                scope: AssetScope::Editor,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Style(StyleAsset {
+                handle: "atareao-timestamp-style",
+                src: "blocks/timestamp-helper/style.css",
+                deps: &[],
+                scope: AssetScope::Both,
+                for_block: Some("atareao/timestamp-helper"),
+            }),
+            Asset::Script(ScriptAsset {
+                handle: "atareao-timestamp-view-script",
+                src: "blocks/timestamp-helper/view.js",
+                // See above: `timestamp.js` comes earlier in this list.
+                deps: &[],
+                in_footer: true,
+                scope: AssetScope::Front,
+                for_block: Some("atareao/timestamp-helper"),
             }),
         ]
     }
@@ -447,9 +511,20 @@ mod tests {
     fn block_definitions_match_contract() {
         let blocks = Plugin::<TestCtx>::blocks(&AtareaoFunctionalityPlugin);
 
-        assert_eq!(blocks.len(), 2, "el plugin declara exactamente dos bloques");
+        assert_eq!(
+            blocks.len(),
+            3,
+            "el plugin declara exactamente tres bloques"
+        );
         let names: Vec<&str> = blocks.iter().map(|def| def.name).collect();
-        assert_eq!(names, ["atareao/opengist", "atareao/crontab-helper"]);
+        assert_eq!(
+            names,
+            [
+                "atareao/opengist",
+                "atareao/crontab-helper",
+                "atareao/timestamp-helper"
+            ]
+        );
     }
 
     #[test]
@@ -509,6 +584,11 @@ mod tests {
                 "atareao-crontab-helper-editor-style",
                 "atareao-crontab-helper-style",
                 "atareao-crontab-helper-view-script",
+                "atareao-timestamp-timestamp",
+                "atareao-timestamp-editor-script",
+                "atareao-timestamp-editor-style",
+                "atareao-timestamp-style",
+                "atareao-timestamp-view-script",
             ]
         );
     }
