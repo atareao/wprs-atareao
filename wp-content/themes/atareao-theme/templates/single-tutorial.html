@@ -1,0 +1,39 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:post-title {"level":1} /-->
+
+	<!-- wp:post-featured-image {"isLink":false} /-->
+
+	<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+
+	<!-- wp:heading {"level":2} -->
+	<h2 class="wp-block-heading">Capítulos del tutorial</h2>
+	<!-- /wp:heading -->
+
+	<!-- wp:group {"tagName":"nav","className":"tutorial-nav","layout":{"type":"default"}} -->
+	<nav class="wp-block-group tutorial-nav">
+		<!-- wp:query {"queryId":2,"query":{"perPage":50,"pages":0,"offset":0,"postType":"capitulo","order":"asc","orderBy":"menu_order","inherit":false},"layout":{"type":"default"}} -->
+		<div class="wp-block-query">
+			<!-- wp:post-template {"layout":{"type":"default"}} -->
+				<!-- wp:post-title {"isLink":true,"level":3,"fontSize":"medium"} /-->
+			<!-- /wp:post-template -->
+
+			<!-- wp:query-no-results -->
+				<!-- wp:paragraph -->
+				<p>Este tutorial todavía no tiene capítulos publicados.</p>
+				<!-- /wp:paragraph -->
+			<!-- /wp:query-no-results -->
+		</div>
+		<!-- /wp:query -->
+	</nav>
+	<!-- /wp:group -->
+
+	<!-- Nota (Fase 2): el TOC lateral y la navegación prev/next reales por capítulo
+	     llegarán con el bloque dinámico atareao/tutorial-toc. Aquí solo se lista
+	     el índice de capítulos. -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

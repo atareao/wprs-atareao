@@ -1,0 +1,40 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:post-title {"level":1} /-->
+
+	<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+
+	<!-- wp:group {"tagName":"nav","className":"tutorial-nav chapter-navigation","layout":{"type":"flex","justifyContent":"space-between","flexWrap":"wrap"}} -->
+	<nav class="wp-block-group tutorial-nav chapter-navigation">
+		<!-- wp:post-navigation-link {"type":"previous","label":"Capítulo anterior","showTitle":true} /-->
+
+		<!-- wp:post-navigation-link {"type":"next","label":"Capítulo siguiente","showTitle":true} /-->
+	</nav>
+	<!-- /wp:group -->
+
+	<!-- wp:heading {"level":2} -->
+	<h2 class="wp-block-heading">Índice de capítulos</h2>
+	<!-- /wp:heading -->
+
+	<!-- wp:query {"queryId":3,"query":{"perPage":50,"pages":0,"offset":0,"postType":"capitulo","order":"asc","orderBy":"menu_order","inherit":false},"layout":{"type":"default"}} -->
+	<div class="wp-block-query">
+		<!-- wp:post-template {"layout":{"type":"default"}} -->
+			<!-- wp:post-title {"isLink":true,"level":3,"fontSize":"medium"} /-->
+		<!-- /wp:post-template -->
+
+		<!-- wp:query-no-results -->
+			<!-- wp:paragraph -->
+			<p>No hay capítulos disponibles.</p>
+			<!-- /wp:paragraph -->
+		<!-- /wp:query-no-results -->
+	</div>
+	<!-- /wp:query -->
+
+	<!-- Nota (Fase 2): la navegación entre capítulos se limitará a los capítulos
+	     del mismo tutorial cuando exista la relación padre/tutorial. -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

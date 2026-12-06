@@ -86,7 +86,7 @@ pub(crate) fn handle<C: RestContext>(ctx: &mut C, path: &[u8]) -> Result<RestRes
     let Some(matched) = crate::match_route(ctx, path, "*")? else {
         return Ok(RestResponse::new(Value::Array(PhpArray::new())));
     };
-    let route = crate::routes::ROUTES[matched.index].0;
+    let route = matched.entry.pattern;
     if !PORTED.contains(&route) {
         return unsupported(format!("OPTIONS requests to {route}"));
     }
@@ -115,6 +115,6 @@ pub(crate) fn handle<C: RestContext>(ctx: &mut C, path: &[u8]) -> Result<RestRes
         );
     }
     let mut response = RestResponse::new(Value::Array(data));
-    response.matched_route = Some(matched.index);
+    response.matched_route = Some(matched.entry);
     Ok(response)
 }

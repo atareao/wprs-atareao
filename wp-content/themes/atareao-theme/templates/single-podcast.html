@@ -1,0 +1,29 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:post-title {"level":1} /-->
+
+	<!-- wp:post-featured-image {"isLink":false} /-->
+
+	<!-- wp:paragraph {"className":"podcast-meta"} -->
+	<p class="podcast-meta">Temporada 1 · Episodio 1 · Duración: 00:00</p>
+	<!-- /wp:paragraph -->
+
+	<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+
+	<!-- wp:group {"tagName":"nav","className":"post-navigation","layout":{"type":"flex","justifyContent":"space-between","flexWrap":"wrap"}} -->
+	<nav class="wp-block-group post-navigation">
+		<!-- wp:post-navigation-link {"type":"previous","label":"Episodio anterior","showTitle":true} /-->
+
+		<!-- wp:post-navigation-link {"type":"next","label":"Episodio siguiente","showTitle":true} /-->
+	</nav>
+	<!-- /wp:group -->
+
+	<!-- Nota (Fase 2): el reproductor real llegará con el bloque dinámico
+	     atareao/podcast-player (audio, duración y metadatos de temporada/episodio
+	     desde la taxonomía). El párrafo .podcast-meta es un placeholder estático. -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

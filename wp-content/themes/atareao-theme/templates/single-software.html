@@ -1,0 +1,40 @@
+<!-- wp:template-part {"slug":"header","tagName":"header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"main","className":"site-main","layout":{"type":"constrained"}} -->
+<main id="main" class="wp-block-group site-main">
+	<!-- wp:post-title {"level":1} /-->
+
+	<!-- wp:post-featured-image {"isLink":false} /-->
+
+	<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+
+	<!-- wp:group {"className":"software-card","layout":{"type":"constrained"}} -->
+	<div class="wp-block-group software-card">
+		<!-- wp:heading {"level":2,"fontSize":"medium"} -->
+		<h2 class="wp-block-heading has-medium-font-size">Información del software</h2>
+		<!-- /wp:heading -->
+
+		<!-- wp:paragraph -->
+		<p>Consulta la documentación y el repositorio de este software libre.</p>
+		<!-- /wp:paragraph -->
+
+		<!-- wp:buttons -->
+		<div class="wp-block-buttons">
+			<!-- wp:button -->
+			<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="#">Documentación</a></div>
+			<!-- /wp:button -->
+
+			<!-- wp:button {"className":"is-style-outline"} -->
+			<div class="wp-block-button is-style-outline"><a class="wp-block-button__link wp-element-button" href="#">Código fuente</a></div>
+			<!-- /wp:button -->
+		</div>
+		<!-- /wp:buttons -->
+	</div>
+	<!-- /wp:group -->
+
+	<!-- Nota (Fase 2): metadatos de software (licencia, versión, repos) y enlaces
+	     reales llegarán con un bloque dinámico atareao/software-meta. -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

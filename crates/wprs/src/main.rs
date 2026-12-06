@@ -28,6 +28,11 @@ fn compiled_plugins() -> Arc<wprs_sdk::PluginRegistry<Ctx>> {
     registry
         .register(Arc::new(wprs_plugin_security::WprsSecurityPlugin))
         .expect("register WPRS Security plugin");
+    registry
+        .register(Arc::new(
+            wprs_plugin_atareao_functionality::AtareaoFunctionalityPlugin,
+        ))
+        .expect("register Atareao Functionality plugin");
     Arc::new(registry)
 }
 
@@ -43,8 +48,13 @@ const XMLRPC_SERVE: Option<wprs_runtime::RequestHandler> = None;
 
 #[tokio::main]
 async fn main() {
+    let plugins = compiled_plugins();
+    if let Err(error) = wprs_runtime::install_plugin_content(&plugins) {
+        eprintln!("wprs: {error}");
+        std::process::exit(1);
+    }
     let extensions = RuntimeExtensions {
-        plugins: compiled_plugins(),
+        plugins,
         classic_themes: &CLASSIC_THEMES,
         discovered_plugins: auto_extensions::DISCOVERED_PLUGINS,
         discovered_themes: auto_extensions::DISCOVERED_THEMES,

@@ -12,17 +12,17 @@ use crate::{
 use wprs_php::{Key, PhpArray, Value};
 
 /// A show_in_rest post type's view-context fields.
-struct RestType {
-    name: &'static str,
-    label: &'static str,
-    description: &'static str,
-    hierarchical: bool,
-    icon: Option<&'static str>,
+pub(crate) struct RestType {
+    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) hierarchical: bool,
+    pub(crate) icon: Option<&'static str>,
     /// REST-visible object taxonomies.
-    taxonomies: &'static [&'static str],
-    rest_base: &'static str,
+    pub(crate) taxonomies: &'static [&'static str],
+    pub(crate) rest_base: &'static str,
     /// rest_get_route_for_post_type_items.
-    items_route: &'static str,
+    pub(crate) items_route: &'static str,
 }
 const TYPES: &[RestType] = &[
     RestType {
@@ -138,12 +138,12 @@ const TYPES: &[RestType] = &[
 ];
 
 /// A show_in_rest taxonomy's view-context fields, in registration order.
-struct RestTaxonomy {
-    name: &'static str,
-    label: &'static str,
-    types: &'static [&'static str],
-    hierarchical: bool,
-    rest_base: &'static str,
+pub(crate) struct RestTaxonomy {
+    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) types: &'static [&'static str],
+    pub(crate) hierarchical: bool,
+    pub(crate) rest_base: &'static str,
 }
 const TAXONOMIES: &[RestTaxonomy] = &[
     RestTaxonomy {
@@ -176,6 +176,20 @@ const TAXONOMIES: &[RestTaxonomy] = &[
     },
 ];
 
+/// The built-in REST post types followed by the plugin-installed ones.
+pub(crate) fn types() -> impl Iterator<Item = &'static RestType> {
+    TYPES
+        .iter()
+        .chain(crate::type_objects::installed_rest_types())
+}
+
+/// The built-in REST taxonomies followed by the plugin-installed ones.
+pub(crate) fn taxonomies() -> impl Iterator<Item = &'static RestTaxonomy> {
+    TAXONOMIES
+        .iter()
+        .chain(crate::type_objects::installed_rest_taxonomies())
+}
+
 fn bad_param(matched: &Matched, name: &str) -> Vec<u8> {
     matched.param(name).unwrap_or_default().to_vec()
 }
@@ -203,6 +217,20 @@ const TYPE_EMBED: &[(&str, &[&str])] = &[
     ("template", &[]),
     ("template_lock", &[]),
 ];
+
+/// rest_get_route_for_post_type_items; empty when the type advertises no item
+/// route.
+///
+/// A plugin post type announces its collection route only when the composed
+/// route table really routes it (PLAN-009 D6): a `rest_base` that collides with
+/// a builtin route or that cannot form one leaves the link out.
+pub(crate) fn route_items(ty: &RestType) -> &'static str {
+    if crate::type_objects::is_dynamic_post_type(ty.name) {
+        crate::dynamic_route_pattern(crate::routes::RouteOrigin::PostType(ty.name)).unwrap_or("")
+    } else {
+        ty.items_route
+    }
+}
 
 fn prepare_type<C: RestContext>(
     ctx: &mut C,
@@ -267,8 +295,11 @@ fn prepare_type<C: RestContext>(
     let mut links = Links::new();
     let href = rest_url(ctx, b"wp/v2/types")?;
     add_link(&mut links, "collection", href, Vec::new());
-    let href = rest_url(ctx, ty.items_route.as_bytes())?;
-    add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    let route = route_items(ty);
+    if !route.is_empty() {
+        let href = rest_url(ctx, route.as_bytes())?;
+        add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    }
     finish(ctx, data, links, embed, TYPE_EMBED)
 }
 
@@ -286,7 +317,7 @@ pub(crate) fn types_permission<C: RestContext>(
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     if q.edit {
-        for ty in TYPES {
+        for ty in types() {
             if can_edit_type(ctx, ty)? {
                 return Ok(Ok(()));
             }
@@ -310,7 +341,7 @@ fn keyed(items: Vec<(&'static str, Value)>) -> Value {
 
 pub(crate) fn get_types<C: RestContext>(ctx: &mut C, q: &crate::params::Query) -> Outcome {
     let mut items = Vec::new();
-    for ty in TYPES {
+    for ty in types() {
         if q.edit && !can_edit_type(ctx, ty)? {
             continue;
         }
@@ -326,7 +357,7 @@ pub(crate) fn get_type<C: RestContext>(
     q: &crate::params::Query,
 ) -> Outcome {
     let name = bad_param(matched, "type");
-    if let Some(ty) = TYPES.iter().find(|t| t.name.as_bytes() == name.as_slice()) {
+    if let Some(ty) = types().find(|t| t.name.as_bytes() == name.as_slice()) {
         if q.edit && !can_edit_type(ctx, ty)? {
             return Ok(Err(RestErrorResponse {
                 code: "rest_forbidden_context",
@@ -414,8 +445,19 @@ fn prepare_taxonomy<C: RestContext>(
     let mut links = Links::new();
     let href = rest_url(ctx, b"wp/v2/taxonomies")?;
     add_link(&mut links, "collection", href, Vec::new());
-    let href = rest_url(ctx, format!("/wp/v2/{}", tax.rest_base).as_bytes())?;
-    add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    // rest_get_route_for_taxonomy_items: a plugin taxonomy only announces a
+    // collection route the composed table really has (PLAN-009 D6).
+    if crate::type_objects::is_dynamic_taxonomy(tax.name) {
+        if let Some(route) =
+            crate::dynamic_route_pattern(crate::routes::RouteOrigin::Taxonomy(tax.name))
+        {
+            let href = rest_url(ctx, route.as_bytes())?;
+            add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+        }
+    } else {
+        let href = rest_url(ctx, format!("/wp/v2/{}", tax.rest_base).as_bytes())?;
+        add_link(&mut links, "https://api.w.org/items", href, Vec::new());
+    }
     finish(ctx, data, links, embed, TAXONOMY_EMBED)
 }
 
@@ -449,7 +491,7 @@ pub(crate) fn taxonomies_permission<C: RestContext>(
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     if q.edit {
-        for tax in TAXONOMIES {
+        for tax in taxonomies() {
             if !for_type(q, tax.name) {
                 continue;
             }
@@ -468,7 +510,7 @@ pub(crate) fn taxonomies_permission<C: RestContext>(
 
 pub(crate) fn get_taxonomies<C: RestContext>(ctx: &mut C, q: &crate::params::Query) -> Outcome {
     let mut items = Vec::new();
-    for tax in TAXONOMIES {
+    for tax in taxonomies() {
         if !for_type(q, tax.name) {
             continue;
         }
@@ -496,9 +538,7 @@ pub(crate) fn taxonomy_permission<C: RestContext>(
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     let name = bad_param(matched, "taxonomy");
-    let tax = TAXONOMIES
-        .iter()
-        .find(|t| t.name.as_bytes() == name.as_slice());
+    let tax = taxonomies().find(|t| t.name.as_bytes() == name.as_slice());
     if tax.is_none() && wprs_model::registry::taxonomy(&name).is_some() {
         let mut error = crate::forbidden();
         error.status = crate::auth_required_code(ctx);
@@ -523,10 +563,7 @@ pub(crate) fn get_taxonomy<C: RestContext>(
     q: &crate::params::Query,
 ) -> Outcome {
     let name = bad_param(matched, "taxonomy");
-    match TAXONOMIES
-        .iter()
-        .find(|t| t.name.as_bytes() == name.as_slice())
-    {
+    match taxonomies().find(|t| t.name.as_bytes() == name.as_slice()) {
         Some(tax) => Ok(Ok(prepare_taxonomy(ctx, tax, q)?)),
         None => Ok(Err(RestErrorResponse {
             code: "rest_taxonomy_invalid",
@@ -577,7 +614,7 @@ fn can_read_status<C: RestContext>(
         return Ok(true);
     }
     if !status.internal || status.name == "trash" {
-        for ty in TYPES {
+        for ty in types() {
             if can_edit_type(ctx, ty)? {
                 return Ok(true);
             }
@@ -592,7 +629,7 @@ pub(crate) fn statuses_permission<C: RestContext>(
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     if q.edit {
-        for ty in TYPES {
+        for ty in types() {
             if can_edit_type(ctx, ty)? {
                 return Ok(Ok(()));
             }
@@ -718,7 +755,7 @@ pub(crate) fn get_status<C: RestContext>(
 
 /// get_post_types( array( 'show_in_rest' => true ) ) names, in registration order.
 pub(crate) fn show_in_rest_types() -> impl Iterator<Item = &'static str> {
-    TYPES.iter().map(|ty| ty.name)
+    types().map(|ty| ty.name)
 }
 
 /// Whether the user can edit posts of any post type exposed through REST.
@@ -727,9 +764,12 @@ pub(crate) fn can_edit_rest_posts<C: RestContext>(ctx: &mut C) -> Result<bool, R
         return Ok(true);
     }
     for post_type in show_in_rest_types() {
-        let cap = wprs_auth::capabilities::post_type(post_type.as_bytes())
+        // A plugin post type has no compiled-in capability map to read.
+        let Some(cap) = wprs_auth::capabilities::post_type(post_type.as_bytes())
             .and_then(|caps| caps.get("edit_posts"))
-            .expect("core REST post type edit capability");
+        else {
+            continue;
+        };
         if crate::can(ctx, cap.as_bytes(), &[])? {
             return Ok(true);
         }
@@ -743,11 +783,15 @@ pub(crate) fn route_for_post_type_items<C: RestContext>(
     ctx: &mut C,
     post_type: &[u8],
 ) -> Result<Vec<u8>, RestError> {
-    let Some(ty) = TYPES.iter().find(|ty| ty.name.as_bytes() == post_type) else {
+    let Some(ty) = types().find(|ty| ty.name.as_bytes() == post_type) else {
         return Ok(Vec::new());
     };
+    let route = route_items(ty);
+    if route.is_empty() {
+        return Ok(Vec::new());
+    }
     crate::require_unhooked(ctx, "rest_route_for_post_type_items")?;
-    Ok(ty.items_route.as_bytes().to_vec())
+    Ok(route.as_bytes().to_vec())
 }
 
 /// rest_get_route_for_post: '' for a missing post or a type without a route.

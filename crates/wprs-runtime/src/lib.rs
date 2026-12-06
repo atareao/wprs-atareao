@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
+//! The server runtime: boot, request dispatch, and the plugin/block wiring.
+//!
+//! The block type registry (`wprs_blocks::registry`) is global to the process.
+//! On multisite with per-site plugins, the blocks declared by the plugins of
+//! the **first site served** are installed for every site; later sites reuse
+//! that merged view. See [`install_plugin_blocks`] for the boot wiring.
+
 #[path = "../../wprs-admin/src/screens/mod.rs"]
 pub mod admin;
 #[path = "server/assets.rs"]
@@ -113,6 +120,8 @@ mod opml;
 mod ops;
 #[path = "../../wprs-theme/src/server/page_walkers.rs"]
 mod page_walkers;
+#[path = "server/plugin_assets.rs"]
+pub mod plugin_assets;
 #[path = "../../wprs-theme/src/server/post_template.rs"]
 mod post_template;
 #[path = "../../wprs-scripts/src/server/script_loader/helpers.rs"]
@@ -354,6 +363,82 @@ enum NewCommand {
     },
 }
 
+/// Installs the CPTs and taxonomies declared by the compiled plugins.
+///
+/// Must be called exactly once, before serving requests. Invalid definitions
+/// abort startup instead of being silently dropped.
+pub fn install_plugin_content(plugins: &wprs_sdk::PluginRegistry<Ctx>) -> Result<(), String> {
+    // PLAN-009 D8: `wprs_rest::compiled_routes()` reads this overlay lazily on
+    // the first request. Installing after that point would serve a table that
+    // never saw the plugin content, so boot order is an invariant.
+    debug_assert!(
+        !wprs_rest::route_table_compiled(),
+        "install_plugin_content must run before the REST route table is compiled"
+    );
+    let defs = plugins
+        .content_defs()
+        .map_err(|error| format!("content definitions: {error}"))?;
+    wprs_model::registry::install_content(&defs).map_err(|error| format!("registry: {error}"))?;
+    wprs_rest::install_content_types(&defs).map_err(|error| format!("rest: {error}"))?;
+    let pairs: Vec<(String, String, String, bool)> = defs
+        .post_types
+        .iter()
+        .map(|def| {
+            (
+                def.name.clone(),
+                def.capability_type.0.clone(),
+                def.capability_type.1.clone(),
+                def.map_meta_cap,
+            )
+        })
+        .collect();
+    wprs_auth::capabilities::install_capability_map_with_flags(&pairs)
+        .map_err(|error| format!("auth: {error}"))?;
+    let taxonomy_names: Vec<String> = defs.taxonomies.iter().map(|def| def.name.clone()).collect();
+    wprs_auth::capabilities::install_taxonomy_capability_map(&taxonomy_names)
+        .map_err(|error| format!("auth taxonomies: {error}"))?;
+    Ok(())
+}
+
+/// Installs the block types declared by the active compiled plugins into the
+/// process-global block registry.
+///
+/// Called on the first request that has active plugins, before any render. The
+/// block registry is global to the process (see `wprs_blocks::registry`): on
+/// multisite with per-site plugins, the blocks of the first site served apply
+/// to every site (known limitation).
+///
+/// An empty declaration set is a no-op and leaves the install slot free for a
+/// later request (B1). A concurrent install that already won the slot is not an
+/// error: [`InstallError::AlreadyInitialized`](wprs_blocks::registry::InstallError::AlreadyInitialized)
+/// is swallowed when [`is_installed`](wprs_blocks::registry::is_installed) is
+/// true. Every other failure is returned as `Display` text.
+pub fn install_plugin_blocks<C>(
+    plugins: &wprs_sdk::PluginRegistry<C>,
+    active: &[String],
+) -> Result<(), String> {
+    if wprs_blocks::registry::is_installed() {
+        return Ok(());
+    }
+    let defs = plugins
+        .block_defs_active(active)
+        .map_err(|error| format!("block definitions: {error}"))?;
+    if defs.is_empty() {
+        // Nothing to install: do not consume the one-shot install slot.
+        return Ok(());
+    }
+    match wprs_blocks::registry::install_extension_blocks(defs) {
+        Ok(()) => Ok(()),
+        Err(wprs_blocks::registry::InstallError::AlreadyInitialized)
+            if wprs_blocks::registry::is_installed() =>
+        {
+            // Another request installed the blocks first: not a failure.
+            Ok(())
+        }
+        Err(error) => Err(format!("blocks registry: {error}")),
+    }
+}
+
 /// Request-owned state, extended as WordPress subsystems are ported.
 /// No request state is retained in the worker pool or immutable boot state.
 pub struct Ctx {
@@ -381,6 +466,13 @@ pub struct Ctx {
     smilies: wprs_formatting::smilies::SmiliesState,
     render: wprs_blocks::render::RenderState,
     pub feed: wprs_feeds::FeedState,
+    /// Redirect que un plugin pidió con `host_redirect`; lo consume el front
+    /// controller o `template_redirect`.
+    pending_redirect: Option<(Vec<u8>, u16)>,
+    /// Petición HTTP expuesta a los plugins mientras se despacha `admin_post`.
+    pending_request: Option<wprs_sdk::HostRequest>,
+    /// Respuesta que un plugin encoló para terminar la petición actual.
+    pending_response: Option<wprs_sdk::HostResponse>,
     theme: wprs_theme::ThemeState,
     pub request_uri: Vec<u8>,
     pub request_host: Vec<u8>,
@@ -458,6 +550,18 @@ impl Ctx {
             .is_some_and(config::Constant::to_bool)
     }
 
+    /// Guarda la petición antes de despachar el hook. Uso interno de
+    /// `screens/misc.rs` (mismo crate tras la inclusión por `#[path]`).
+    pub(crate) fn set_pending_request(&mut self, request: wprs_sdk::HostRequest) {
+        self.pending_request = Some(request);
+    }
+
+    /// Consume y devuelve la respuesta pendiente. Tras la primera llamada
+    /// devuelve `None` (se hace `take`, no `clone`).
+    pub(crate) fn take_host_response(&mut self) -> Option<wprs_sdk::HostResponse> {
+        self.pending_response.take()
+    }
+
     /// A logged-out context with no client input, no hooks and no configured
     /// constants. Every context starts here (or at [`Ctx::booted`]), so a new
     /// field is added in one place.
@@ -491,6 +595,9 @@ impl Ctx {
             smilies: Default::default(),
             render: Default::default(),
             feed: Default::default(),
+            pending_redirect: None,
+            pending_request: None,
+            pending_response: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -610,6 +717,9 @@ impl Ctx {
             smilies: Default::default(),
             render: Default::default(),
             feed: Default::default(),
+            pending_redirect: None,
+            pending_request: None,
+            pending_response: None,
             theme: Default::default(),
             request_uri: Vec::new(),
             request_host: Vec::new(),
@@ -1688,6 +1798,42 @@ async fn entry_point(boot: &Arc<Boot>, request: Request) -> impl IntoResponse {
                         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                     }
                     wprs_sdk::hooks::do_action(&mut ctx, wprs_sdk::hooks::PLUGINS_LOADED, &[]);
+                    // Register the asset enqueue callbacks for the plugins just
+                    // loaded (B2b). Request-owned, so unlike `install_plugin_blocks`
+                    // it runs on every request.
+                    plugin_assets::install_plugin_assets(&mut ctx);
+                    // Install the block type registry exactly once per process,
+                    // before the first render. `load_active` runs on every
+                    // request, so guard it here; activating or deactivating a
+                    // plugin that declares blocks requires a server restart
+                    // (the registry is process-global). The whole check is
+                    // skipped once installed so it costs nothing on the hot
+                    // path. Compute the defs first so an empty set leaves the
+                    // install slot free for a later request (B1). A cached
+                    // failure is logged once, at initialization, not on every
+                    // request (M13).
+                    if !wprs_blocks::registry::is_installed() {
+                        let has_block_defs = match state.plugins.block_defs_active(&active) {
+                            Ok(defs) => !defs.is_empty(),
+                            // A malformed definition set is a startup error; let
+                            // the cached installer surface it once below.
+                            Err(_) => true,
+                        };
+                        if has_block_defs {
+                            static BLOCKS_INSTALLED: std::sync::OnceLock<Result<(), String>> =
+                                std::sync::OnceLock::new();
+                            let installed = BLOCKS_INSTALLED.get_or_init(|| {
+                                let result = install_plugin_blocks(&state.plugins, &active);
+                                if let Err(error) = &result {
+                                    tracing::error!(%error, path, "Could not install plugin blocks");
+                                }
+                                result
+                            });
+                            if installed.is_err() {
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                        }
+                    }
                 }
             }
             if !installing && let Err(error) = admin::theme_switch::wp_widgets_init(&mut ctx) {
@@ -2167,6 +2313,36 @@ impl wprs_sdk::ExtensionContext for Ctx {
             wprs_php::Value::String(format!("wprs_plugin_shortcode_{tag}").into_bytes()),
         );
     }
+
+    fn register_query_var(&mut self, var: &str) {
+        self.plugin_extensions.register_query_var(var);
+    }
+}
+
+/// `host_redirect`'s queue rule: ignore empty URLs and statuses outside
+/// `300..=399`, and keep the first redirect once one is pending.
+fn queue_pending_redirect(slot: &mut Option<(Vec<u8>, u16)>, url: &str, status: u16) {
+    if url.is_empty() || !(300..=399).contains(&status) || slot.is_some() {
+        return;
+    }
+    *slot = Some((url.as_bytes().to_vec(), status));
+}
+
+/// `host_set_response`'s validity rule: a 2xx–5xx status always, a 3xx with a
+/// non-empty `Location` for redirects, and a declared content type for bytes.
+fn valid_host_response(response: &wprs_sdk::HostResponse) -> bool {
+    use wprs_sdk::HostResponse;
+    match response {
+        HostResponse::Html { status, .. } => (200..=599).contains(status),
+        HostResponse::Bytes {
+            status,
+            content_type,
+            ..
+        } => (200..=599).contains(status) && !content_type.is_empty(),
+        HostResponse::Redirect { status, location } => {
+            (300..=399).contains(status) && !location.is_empty()
+        }
+    }
 }
 
 impl wprs_sdk::PluginHost for Ctx {
@@ -2332,6 +2508,8 @@ impl wprs_sdk::PluginHost for Ctx {
             id: post_id,
             title: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_title"))
                 .into_owned(),
+            slug: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_name"))
+                .into_owned(),
             url,
             post_type: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_type"))
                 .into_owned(),
@@ -2361,10 +2539,65 @@ impl wprs_sdk::PluginHost for Ctx {
                 id,
                 title: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_title"))
                     .into_owned(),
+                slug: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_name"))
+                    .into_owned(),
                 url,
                 post_type: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_type"))
                     .into_owned(),
                 status: String::from_utf8_lossy(&wprs_feeds::content::field(&row, "post_status"))
+                    .into_owned(),
+            });
+        }
+        out
+    }
+
+    fn host_redirect(&mut self, url: &str, status: u16) {
+        queue_pending_redirect(&mut self.pending_redirect, url, status);
+    }
+
+    fn host_request(&mut self) -> wprs_sdk::HostRequest {
+        self.pending_request.clone().unwrap_or_default()
+    }
+
+    fn host_set_response(&mut self, response: wprs_sdk::HostResponse) {
+        if self.pending_response.is_none() && valid_host_response(&response) {
+            self.pending_response = Some(response);
+        }
+    }
+
+    fn host_query_posts(
+        &mut self,
+        query: &wprs_sdk::HostPostQuery,
+    ) -> Vec<wprs_sdk::HostPostSummary> {
+        if query.post_type.is_empty() {
+            return Vec::new();
+        }
+        let vars = host_query_args(query);
+        let mut posts = wprs_query::wp_query::WpQuery::default();
+        if let Err(error) = posts.query(self, vars) {
+            tracing::debug!(%error, "host_query_posts: WP_Query failed");
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(posts.posts.len());
+        for post in &posts.posts {
+            let id = wprs_query::wp_query::post_id(post);
+            let url = match wprs_feeds::permalinks::get_post_permalink(self, post) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) => {
+                    tracing::debug!(%error, post_id = id, "host_query_posts: permalink failed");
+                    String::new()
+                }
+            };
+            out.push(wprs_sdk::HostPostSummary {
+                id,
+                title: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_title"))
+                    .into_owned(),
+                slug: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_name"))
+                    .into_owned(),
+                url,
+                post_type: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_type"))
+                    .into_owned(),
+                status: String::from_utf8_lossy(&wprs_feeds::content::field(post, "post_status"))
                     .into_owned(),
             });
         }
@@ -2395,6 +2628,56 @@ impl wprs_sdk::PluginHost for Ctx {
         };
         vec![theme_root.join("wprs-cf-json"), theme_root.join("acf-json")]
     }
+}
+
+/// Map a plugin's [`wprs_sdk::HostPostQuery`] to the `WP_Query` vars used by
+/// [`Ctx::host_query_posts`]. Pure: no request state, so it is unit-testable.
+fn host_query_args(query: &wprs_sdk::HostPostQuery) -> wprs_php::PhpArray {
+    let key = |name: &str| wprs_php::Key::from_bytes(name.as_bytes().to_vec());
+    let mut vars = wprs_php::PhpArray::new();
+    vars.insert(
+        key("post_type"),
+        wprs_php::Value::String(query.post_type.as_bytes().to_vec()),
+    );
+    if let Some(slug) = &query.slug {
+        vars.insert(
+            key("name"),
+            wprs_php::Value::String(slug.as_bytes().to_vec()),
+        );
+    }
+    if let Some(meta_key) = &query.meta_key {
+        vars.insert(
+            key("meta_key"),
+            wprs_php::Value::String(meta_key.as_bytes().to_vec()),
+        );
+    }
+    if let Some(meta_value) = &query.meta_value {
+        vars.insert(
+            key("meta_value"),
+            wprs_php::Value::String(meta_value.as_bytes().to_vec()),
+        );
+    }
+    if let Some(post_parent) = query.post_parent {
+        vars.insert(key("post_parent"), wprs_php::Value::Int(post_parent));
+    }
+    let limit = i64::try_from(query.limit.max(1)).unwrap_or(i64::MAX);
+    vars.insert(key("posts_per_page"), wprs_php::Value::Int(limit));
+    let post_status = query.post_status.as_deref().unwrap_or("publish");
+    vars.insert(
+        key("post_status"),
+        wprs_php::Value::String(post_status.as_bytes().to_vec()),
+    );
+    let orderby = query.orderby.as_deref().unwrap_or("menu_order ID");
+    vars.insert(
+        key("orderby"),
+        wprs_php::Value::String(orderby.as_bytes().to_vec()),
+    );
+    let order = query.order.as_deref().unwrap_or("ASC");
+    vars.insert(
+        key("order"),
+        wprs_php::Value::String(order.as_bytes().to_vec()),
+    );
+    vars
 }
 
 /// Extract active plugin files from `active_sitewide_plugins` (in multisite)
@@ -3984,5 +4267,100 @@ mod tests {
         assert!(revoke_super_admin_for(&mut ctx, 2).unwrap());
         assert!(!is_super_admin(&mut ctx, 2).unwrap());
         assert!(!user_can(&mut ctx, 2, b"manage_network", &[]).unwrap());
+    }
+
+    #[test]
+    fn host_redirect_keeps_the_first_valid_target() {
+        let mut pending: Option<(Vec<u8>, u16)> = None;
+        crate::queue_pending_redirect(&mut pending, "", 301);
+        assert_eq!(pending, None, "an empty URL is a no-op");
+
+        crate::queue_pending_redirect(&mut pending, "/not-a-redirect/", 200);
+        assert_eq!(pending, None, "a status outside 300..=399 is a no-op");
+
+        crate::queue_pending_redirect(&mut pending, "/first/", 301);
+        crate::queue_pending_redirect(&mut pending, "/second/", 302);
+        assert_eq!(pending, Some((b"/first/".to_vec(), 301)));
+    }
+
+    #[test]
+    fn host_query_args_maps_the_filter_to_wp_query_vars() {
+        use wprs_php::Value;
+        use wprs_sdk::HostPostQuery;
+
+        let query = HostPostQuery {
+            post_type: "tutorial".into(),
+            slug: Some("linux-basico".into()),
+            meta_key: Some("_wp_page_template".into()),
+            meta_value: Some("default".into()),
+            post_parent: Some(7),
+            // `0` means one post.
+            limit: 0,
+            ..HostPostQuery::default()
+        };
+        let args = crate::host_query_args(&query);
+        let get = |name: &str| args.get_bytes(name.as_bytes()).cloned();
+
+        assert_eq!(get("post_type"), Some(Value::String(b"tutorial".to_vec())));
+        assert_eq!(get("name"), Some(Value::String(b"linux-basico".to_vec())));
+        assert_eq!(
+            get("meta_key"),
+            Some(Value::String(b"_wp_page_template".to_vec()))
+        );
+        assert_eq!(get("meta_value"), Some(Value::String(b"default".to_vec())));
+        assert_eq!(get("post_parent"), Some(Value::Int(7)));
+        assert_eq!(get("posts_per_page"), Some(Value::Int(1)));
+        assert_eq!(get("post_status"), Some(Value::String(b"publish".to_vec())));
+        assert_eq!(
+            get("orderby"),
+            Some(Value::String(b"menu_order ID".to_vec()))
+        );
+        assert_eq!(get("order"), Some(Value::String(b"ASC".to_vec())));
+
+        // Explicit ordering/status override the defaults.
+        let ordered = crate::host_query_args(&HostPostQuery {
+            post_type: "podcast".into(),
+            meta_key: Some("number".into()),
+            post_status: Some("publish,private,draft,pending,future".into()),
+            orderby: Some("meta_value_num".into()),
+            order: Some("DESC".into()),
+            ..HostPostQuery::default()
+        });
+        assert_eq!(
+            ordered.get_bytes(b"post_status"),
+            Some(&Value::String(
+                b"publish,private,draft,pending,future".to_vec()
+            ))
+        );
+        assert_eq!(
+            ordered.get_bytes(b"orderby"),
+            Some(&Value::String(b"meta_value_num".to_vec()))
+        );
+        assert_eq!(
+            ordered.get_bytes(b"order"),
+            Some(&Value::String(b"DESC".to_vec()))
+        );
+
+        // Unset optional fields are omitted; the limit still defaults to one.
+        let minimal = crate::host_query_args(&HostPostQuery {
+            post_type: "post".into(),
+            ..HostPostQuery::default()
+        });
+        assert!(minimal.get_bytes(b"name").is_none());
+        assert!(minimal.get_bytes(b"meta_key").is_none());
+        assert_eq!(minimal.get_bytes(b"posts_per_page"), Some(&Value::Int(1)));
+        // Defaults survive when the three new fields are unset.
+        assert_eq!(
+            minimal.get_bytes(b"post_status"),
+            Some(&Value::String(b"publish".to_vec()))
+        );
+        assert_eq!(
+            minimal.get_bytes(b"orderby"),
+            Some(&Value::String(b"menu_order ID".to_vec()))
+        );
+        assert_eq!(
+            minimal.get_bytes(b"order"),
+            Some(&Value::String(b"ASC".to_vec()))
+        );
     }
 }

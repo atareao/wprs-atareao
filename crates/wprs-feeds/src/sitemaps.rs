@@ -211,8 +211,7 @@ impl Provider {
         match self {
             Self::Posts => {
                 require_unhooked(ctx, "wp_sitemaps_post_types")?;
-                Ok(registry::POST_TYPES
-                    .iter()
+                Ok(registry::all_post_types()
                     .filter(|t| t.public && t.name != "attachment")
                     .filter(|t| registry::is_post_type_viewable(t))
                     .map(|t| t.name)
@@ -220,8 +219,7 @@ impl Provider {
             }
             Self::Taxonomies => {
                 require_unhooked(ctx, "wp_sitemaps_taxonomies")?;
-                Ok(registry::TAXONOMIES
-                    .iter()
+                Ok(registry::all_taxonomies()
                     .filter(|t| t.public && t.publicly_queryable)
                     .map(|t| t.name)
                     .collect())
@@ -557,8 +555,7 @@ fn users_query<C: FeedContext>(
     ] {
         require_unhooked(ctx, hook)?;
     }
-    let types: Vec<String> = registry::POST_TYPES
-        .iter()
+    let types: Vec<String> = registry::all_post_types()
         .filter(|t| t.public && t.name != "attachment" && t.name != "page")
         .map(|t| format!("'{}'", t.name))
         .collect();

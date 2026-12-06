@@ -1,0 +1,121 @@
+/**
+ * Bloque Podcast Player — estilos (front + editor).
+ *
+ * Porta el markup que emite el SSR en Rust (`src/podcast_player.rs`):
+ *
+ *   <div class="wp-block-atareao-podcast-player" data-theme="light|dark|auto">
+ *     <audio controls preload="metadata" src="…"></audio>
+ *     <div class="duration">3:45</div>
+ *     <a class="download" href="…" download>Descargar</a>
+ *   </div>
+ *
+ * `data-theme` decide el esquema de color y `color-scheme` hace que los
+ * controles nativos del `<audio>` sigan el tema sin JavaScript. `auto` respeta
+ * la preferencia del sistema operativo. Tokens propios con valores fijos:
+ * el reproductor puede ir dentro de cualquier tema.
+ */
+
+.wp-block-atareao-podcast-player {
+    --atareao-pp-bg: #f5f6f7;
+    --atareao-pp-fg: #1f2328;
+    --atareao-pp-border: #d8dbe0;
+    --atareao-pp-muted: #5b6470;
+    --atareao-pp-accent: #2271b1;
+    --atareao-pp-radius: 8px;
+    --atareao-pp-gap: 0.75rem;
+
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--atareao-pp-gap);
+    padding: var(--atareao-pp-gap);
+    border: 1px solid var(--atareao-pp-border);
+    border-radius: var(--atareao-pp-radius);
+    background: var(--atareao-pp-bg);
+    color: var(--atareao-pp-fg);
+    color-scheme: light;
+}
+
+.wp-block-atareao-podcast-player[data-theme="light"] {
+    color-scheme: light;
+}
+
+/* Mismos valores que el bloque `auto` + sistema oscuro (abajo). */
+.wp-block-atareao-podcast-player[data-theme="dark"] {
+    --atareao-pp-bg: #1d2327;
+    --atareao-pp-fg: #f0f0f1;
+    --atareao-pp-border: #3c434a;
+    --atareao-pp-muted: #a7aaad;
+    --atareao-pp-accent: #72aee6;
+
+    color-scheme: dark;
+}
+
+.wp-block-atareao-podcast-player[data-theme="auto"] {
+    color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+    .wp-block-atareao-podcast-player[data-theme="auto"] {
+        --atareao-pp-bg: #1d2327;
+        --atareao-pp-fg: #f0f0f1;
+        --atareao-pp-border: #3c434a;
+        --atareao-pp-muted: #a7aaad;
+        --atareao-pp-accent: #72aee6;
+
+        color-scheme: dark;
+    }
+}
+
+.wp-block-atareao-podcast-player audio {
+    flex: 1 1 16rem;
+    min-width: 12rem;
+    width: 100%;
+    height: 2.75rem;
+    margin: 0;
+    accent-color: var(--atareao-pp-accent);
+}
+
+.wp-block-atareao-podcast-player .duration {
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--atareao-pp-muted);
+    white-space: nowrap;
+}
+
+.wp-block-atareao-podcast-player .download {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--atareao-pp-accent);
+    text-decoration: underline;
+    white-space: nowrap;
+}
+
+.wp-block-atareao-podcast-player .download:hover {
+    text-decoration: none;
+}
+
+.wp-block-atareao-podcast-player .download:focus-visible {
+    outline: 2px solid var(--atareao-pp-accent);
+    outline-offset: 2px;
+    text-decoration: none;
+}
+
+.wp-block-atareao-podcast-player .fallback {
+    font-style: italic;
+    color: var(--atareao-pp-muted);
+}
+
+/* Móvil: el `<audio>` ocupa la línea y el resto se apila debajo. */
+@media (max-width: 480px) {
+    .wp-block-atareao-podcast-player {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .wp-block-atareao-podcast-player audio {
+        flex: none;
+        min-width: 0;
+    }
+}

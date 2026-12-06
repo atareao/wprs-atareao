@@ -1262,15 +1262,11 @@ impl WpQuery {
                     .map(|(t, _, _)| t.as_str())
                     .collect();
                 let mut types: Vec<&str> = Vec::new();
-                for t in registry::POST_TYPES
-                    .iter()
-                    .filter(|t| !t.exclude_from_search)
-                {
+                for t in registry::all_post_types().filter(|t| !t.exclude_from_search) {
                     // get_taxonomies_for_attachments: object types `attachment`
                     // or `attachment:*`; get_object_taxonomies otherwise.
                     let object_taxonomies: Vec<&str> = if t.name == "attachment" {
-                        registry::TAXONOMIES
-                            .iter()
+                        registry::all_taxonomies()
                             .filter(|x| {
                                 x.object_type
                                     .iter()
@@ -1632,8 +1628,7 @@ impl WpQuery {
             _ => return Err(QueryError::Unsupported("multiple post types")),
         };
         let post_type_where = if post_type_name == b"any" {
-            let types: Vec<&str> = registry::POST_TYPES
-                .iter()
+            let types: Vec<&str> = registry::all_post_types()
                 .filter(|t| !t.exclude_from_search)
                 .map(|t| t.name)
                 .collect();
@@ -1785,8 +1780,7 @@ impl WpQuery {
             }
         } else if !self.flags.is_singular {
             let mut queried: Vec<String> = if post_type_name == b"any" {
-                registry::POST_TYPES
-                    .iter()
+                registry::all_post_types()
                     .filter(|t| !t.exclude_from_search)
                     .map(|t| t.name.to_string())
                     .collect()
@@ -3333,7 +3327,7 @@ fn parse_tax_query<C: QueryContext>(
         };
         clauses.push(Clause::new(registered.name, vec![Value::String(term)]).field("slug"));
     }
-    for t in registry::TAXONOMIES {
+    for t in registry::all_taxonomies() {
         if t.name == "post_tag" {
             continue;
         }

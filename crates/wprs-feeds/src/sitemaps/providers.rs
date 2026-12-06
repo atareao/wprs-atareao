@@ -100,7 +100,7 @@ impl WpSitemapsPosts {
     /// `WP_Sitemaps_Posts::get_object_subtypes()`.
     pub fn get_object_subtypes<C: FeedContext>(&self, ctx: &mut C) -> Result<PhpArray, FeedError> {
         let mut post_types = PhpArray::new();
-        for pt in registry::POST_TYPES {
+        for pt in registry::all_post_types() {
             if pt.public && pt.name != "attachment" && registry::is_post_type_viewable(pt) {
                 post_types.insert(key(pt.name), post_type_object(pt));
             }
@@ -302,7 +302,7 @@ impl WpSitemapsUsers {
     pub fn get_users_query_args<C: FeedContext>(&self, ctx: &mut C) -> Result<PhpArray, FeedError> {
         let mut public_post_types = PhpArray::new();
         let mut idx = 0i64;
-        for pt in registry::POST_TYPES {
+        for pt in registry::all_post_types() {
             if pt.public && pt.name != "attachment" && pt.name != "page" {
                 public_post_types.insert(Key::Int(idx), text(pt.name.as_bytes()));
                 idx += 1;

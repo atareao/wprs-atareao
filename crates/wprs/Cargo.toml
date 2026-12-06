@@ -23,6 +23,7 @@ wprs-cli = { path = "../wprs-cli", optional = true }
 wprs-xmlrpc = { path = "../wprs-xmlrpc", optional = true }
 wprs-sdk = { path = "../wprs-sdk" }
 wprs-theme = { path = "../wprs-theme" }
+wprs-plugin-atareao-functionality = { path = "../../wp-content/plugins/atareao-functionality" }
 wprs-plugin-cf = { path = "../../wp-content/plugins/wprs-cf" }
 wprs-plugin-security = { path = "../../wp-content/plugins/wprs-security" }
 wprs-theme-twentytwentyone = { path = "../../wp-content/themes/twentytwentyone" }

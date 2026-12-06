@@ -5,6 +5,7 @@
 //! WP_Post_Type::add_supports, get_post_type_labels, get_taxonomy_labels,
 //! _get_custom_object_labels and WP_Taxonomy::set_props capability defaults.
 use crate::{RestContext, RestError, assoc, list, require_unhooked, text};
+use std::sync::OnceLock;
 use wprs_php::{Key, PhpArray, Value};
 
 /// A `supports` entry: a bare feature, or `editor => array( 'notes' => true )`.
@@ -35,6 +36,8 @@ pub(crate) struct PostTypeArgs {
     pub supports: Option<&'static [Feature]>,
     /// remove_post_type_support( $name, 'autosave' ) after registration.
     pub remove_autosave: bool,
+    /// `rest_base`; WordPress defaults it to the post type name.
+    pub rest_base: &'static str,
 }
 
 const THEME_CAPS_TEMPLATE: &[(&str, &str)] = &[
@@ -80,6 +83,7 @@ const ATTACHMENT_VIEW_ITEM: &str = "\0attachment-view-item";
 pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     PostTypeArgs {
         name: "post",
+        rest_base: "posts",
         label: None,
         labels: &[("name_admin_bar", "Post")],
         public: true,
@@ -106,6 +110,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "page",
+        rest_base: "pages",
         label: None,
         labels: &[("name_admin_bar", "Page")],
         public: true,
@@ -130,6 +135,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "attachment",
+        rest_base: "media",
         label: None,
         labels: &[
             ("name", "Media"),
@@ -153,6 +159,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "revision",
+        rest_base: "revision",
         label: None,
         labels: &[("name", "Revisions"), ("singular_name", "Revision")],
         public: false,
@@ -168,6 +175,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "nav_menu_item",
+        rest_base: "menu-items",
         label: None,
         labels: &[
             ("name", "Navigation Menu Items"),
@@ -201,6 +209,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "custom_css",
+        rest_base: "custom-css",
         label: None,
         labels: &[("name", "Custom CSS"), ("singular_name", "Custom CSS")],
         public: false,
@@ -230,6 +239,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "customize_changeset",
+        rest_base: "customize_changeset",
         label: None,
         labels: &[
             ("name", "Changesets"),
@@ -273,6 +283,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "oembed_cache",
+        rest_base: "oembed_cache",
         label: None,
         labels: &[
             ("name", "oEmbed Responses"),
@@ -292,6 +303,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "user_request",
+        rest_base: "user_request",
         label: None,
         labels: &[("name", "User Requests"), ("singular_name", "User Request")],
         public: false,
@@ -308,6 +320,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_block",
+        rest_base: "blocks",
         label: None,
         labels: &[
             ("name", "Patterns"),
@@ -359,6 +372,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_template",
+        rest_base: "templates",
         label: None,
         labels: &[
             ("name", "Templates"),
@@ -394,6 +408,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_template_part",
+        rest_base: "template-parts",
         label: None,
         labels: &[
             ("name", "Template Parts"),
@@ -429,6 +444,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_global_styles",
+        rest_base: "global-styles",
         label: Some("Global Styles"),
         labels: &[],
         public: false,
@@ -452,6 +468,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_navigation",
+        rest_base: "navigation",
         label: None,
         labels: &[
             ("name", "Navigation Menus"),
@@ -499,6 +516,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_font_family",
+        rest_base: "font-families",
         label: None,
         labels: &[("name", "Font Families"), ("singular_name", "Font Family")],
         public: false,
@@ -514,6 +532,7 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
     },
     PostTypeArgs {
         name: "wp_font_face",
+        rest_base: "font-faces",
         label: None,
         labels: &[("name", "Font Faces"), ("singular_name", "Font Face")],
         public: false,
@@ -530,7 +549,10 @@ pub(crate) const POST_TYPES: &[PostTypeArgs] = &[
 ];
 
 pub(crate) fn post_type_args(name: &str) -> Option<&'static PostTypeArgs> {
-    POST_TYPES.iter().find(|t| t.name == name)
+    POST_TYPES
+        .iter()
+        .find(|t| t.name == name)
+        .or_else(|| overlay()?.post_types.iter().find(|t| t.name == name))
 }
 
 /// An ordered label set (PHP array of string|null).
@@ -854,6 +876,17 @@ pub(crate) struct PostTypeEdit {
     pub supports: Value,
 }
 
+/// `is_post_type_viewable`: `publicly_queryable`, or a public built-in type.
+/// Plugin post types only depend on `publicly_queryable`, as in WordPress.
+fn is_viewable(ty: &PostTypeArgs) -> bool {
+    let publicly_queryable = ty.publicly_queryable.unwrap_or(ty.public);
+    if is_dynamic_post_type(ty.name) {
+        publicly_queryable
+    } else {
+        publicly_queryable || ty.public
+    }
+}
+
 pub(crate) fn post_type_edit<C: RestContext>(
     ctx: &mut C,
     ty: &PostTypeArgs,
@@ -864,9 +897,7 @@ pub(crate) fn post_type_edit<C: RestContext>(
     ));
     let show_ui = ty.show_ui.unwrap_or(ty.public);
     let show_in_nav_menus = ty.show_in_nav_menus.unwrap_or(ty.public);
-    // is_post_type_viewable: publicly_queryable, or a public built-in type.
-    let publicly_queryable = ty.publicly_queryable.unwrap_or(ty.public);
-    let viewable = publicly_queryable || ty.public;
+    let viewable = is_viewable(ty);
     let labels = post_type_labels(ctx, ty)?;
     Ok(PostTypeEdit {
         capabilities,
@@ -894,11 +925,17 @@ pub(crate) struct TaxonomyArgs {
     pub show_admin_column: bool,
     pub show_tagcloud: Option<bool>,
     pub capabilities: &'static [(&'static str, &'static str)],
+    /// Object types the taxonomy is registered for.
+    pub types: &'static [&'static str],
+    /// `rest_base`; WordPress defaults it to the taxonomy name.
+    pub rest_base: &'static str,
 }
 
 pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     TaxonomyArgs {
         name: "category",
+        types: &["post"],
+        rest_base: "categories",
         labels: &[],
         null_labels: &[],
         public: true,
@@ -917,6 +954,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "post_tag",
+        types: &["post"],
+        rest_base: "tags",
         labels: &[],
         null_labels: &[],
         public: true,
@@ -935,6 +974,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "nav_menu",
+        types: &["nav_menu_item"],
+        rest_base: "menus",
         labels: &[
             ("name", "Navigation Menus"),
             ("singular_name", "Navigation Menu"),
@@ -956,6 +997,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "wp_pattern_category",
+        types: &["wp_block"],
+        rest_base: "wp_pattern_category",
         labels: &[
             ("name", "Pattern Categories"),
             ("singular_name", "Pattern Category"),
@@ -998,6 +1041,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "link_category",
+        types: &["link"],
+        rest_base: "link_category",
         labels: &[
             ("name", "Link Categories"),
             ("singular_name", "Link Category"),
@@ -1031,6 +1076,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "post_format",
+        types: &["post"],
+        rest_base: "post_format",
         labels: &[("name", "Formats"), ("singular_name", "Format")],
         null_labels: &[],
         public: true,
@@ -1045,6 +1092,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "wp_theme",
+        types: &["wp_theme"],
+        rest_base: "wp_theme",
         labels: &[("name", "Themes"), ("singular_name", "Theme")],
         null_labels: &[],
         public: false,
@@ -1058,6 +1107,8 @@ pub(crate) const TAXONOMIES: &[TaxonomyArgs] = &[
     },
     TaxonomyArgs {
         name: "wp_template_part_area",
+        types: &["wp_template_part"],
+        rest_base: "wp_template_part_area",
         labels: &[
             ("name", "Template Part Areas"),
             ("singular_name", "Template Part Area"),
@@ -1146,7 +1197,256 @@ const TAXONOMY_DEFAULT_LABELS: &[(&str, Option<&str>, Option<&str>)] = &[
 ];
 
 pub(crate) fn taxonomy_args(name: &str) -> Option<&'static TaxonomyArgs> {
-    TAXONOMIES.iter().find(|t| t.name == name)
+    TAXONOMIES
+        .iter()
+        .find(|t| t.name == name)
+        .or_else(|| overlay()?.taxonomies.iter().find(|t| t.name == name))
+}
+
+/// Whether `name` was installed from a plugin definition rather than being one
+/// of the compiled-in core post types.
+pub(crate) fn is_dynamic_post_type(name: &str) -> bool {
+    overlay().is_some_and(|extra| extra.post_types.iter().any(|t| t.name == name))
+}
+
+/// Whether `name` was installed from a plugin definition rather than being one
+/// of the compiled-in core taxonomies.
+pub(crate) fn is_dynamic_taxonomy(name: &str) -> bool {
+    overlay().is_some_and(|extra| extra.taxonomies.iter().any(|t| t.name == name))
+}
+
+/// The plugin-contributed registrations installed once at boot.
+struct ExtraTypes {
+    /// REST-visible post type registration args, in plugin order.
+    post_types: Vec<PostTypeArgs>,
+    /// REST-visible taxonomy registration args, in plugin order.
+    taxonomies: Vec<TaxonomyArgs>,
+    /// The `POST_TYPES` overlay enumeration (`discovery::types`).
+    rest_types: Vec<crate::discovery::RestType>,
+    /// The `TAXONOMIES` overlay enumeration (`discovery::taxonomies`).
+    rest_taxonomies: Vec<crate::discovery::RestTaxonomy>,
+}
+
+static EXTRA: OnceLock<ExtraTypes> = OnceLock::new();
+
+/// Errors returned by [`install_content_types`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentTypesInstallError {
+    /// The overlay was already installed at boot.
+    AlreadyInstalled,
+    /// A definition collides with a core post type or taxonomy.
+    ConflictsWithBuiltin {
+        /// The conflicting key.
+        name: String,
+    },
+}
+
+impl std::fmt::Display for ContentTypesInstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyInstalled => {
+                write!(f, "the REST content types were already installed")
+            }
+            Self::ConflictsWithBuiltin { name } => {
+                write!(f, "{name:?} conflicts with a core post type or taxonomy")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ContentTypesInstallError {}
+
+fn overlay() -> Option<&'static ExtraTypes> {
+    EXTRA.get()
+}
+
+/// Leaks process-lifetime memory: the registration args store `&'static str`
+/// and content definitions are installed exactly once at boot.
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+fn leak_slice<T>(values: Vec<T>) -> &'static [T] {
+    Box::leak(values.into_boxed_slice())
+}
+
+/// The `rest_base` WordPress resolves for a taxonomy: the registered base or
+/// the taxonomy name.
+fn effective_taxonomy_rest_base(def: &wprs_model::post_defs::TaxonomyDef) -> String {
+    def.rest_base.clone().unwrap_or_else(|| def.name.clone())
+}
+
+fn feature(value: &wprs_model::post_defs::PostTypeFeature) -> Feature {
+    use wprs_model::post_defs::PostTypeFeature;
+    match value {
+        PostTypeFeature::Title => On("title"),
+        PostTypeFeature::Editor => On("editor"),
+        PostTypeFeature::Thumbnail => On("thumbnail"),
+        PostTypeFeature::Excerpt => On("excerpt"),
+        PostTypeFeature::Comments => On("comments"),
+        PostTypeFeature::Revisions => On("revisions"),
+        PostTypeFeature::CustomFields => On("custom-fields"),
+        PostTypeFeature::PageAttributes => On("page-attributes"),
+        PostTypeFeature::Author => On("author"),
+    }
+}
+
+fn post_type_args_from(def: &wprs_model::post_defs::PostTypeDef) -> PostTypeArgs {
+    PostTypeArgs {
+        name: leak(def.name.clone()),
+        label: Some(leak(def.label.clone())),
+        labels: &[],
+        public: def.public,
+        publicly_queryable: Some(def.publicly_queryable),
+        show_ui: Some(def.public),
+        show_in_nav_menus: Some(def.public),
+        hierarchical: def.hierarchical,
+        capability_type: (
+            leak(def.capability_type.0.clone()),
+            leak(def.capability_type.1.clone()),
+        ),
+        capabilities: &[],
+        map_meta_cap: def.map_meta_cap,
+        supports: Some(leak_slice(def.supports.iter().map(feature).collect())),
+        remove_autosave: false,
+        rest_base: leak(def.effective_rest_base()),
+    }
+}
+
+fn taxonomy_args_from(def: &wprs_model::post_defs::TaxonomyDef) -> TaxonomyArgs {
+    TaxonomyArgs {
+        name: leak(def.name.clone()),
+        labels: &[],
+        null_labels: &[],
+        public: def.public,
+        publicly_queryable: None,
+        hierarchical: def.hierarchical,
+        show_ui: Some(def.public),
+        show_in_nav_menus: None,
+        show_admin_column: false,
+        show_tagcloud: None,
+        capabilities: &[],
+        types: leak_slice(def.object_types.iter().map(|t| leak(t.clone())).collect()),
+        rest_base: leak(effective_taxonomy_rest_base(def)),
+    }
+}
+
+/// Installs the plugin-contributed post types and taxonomies. Called once at
+/// boot; later calls fail with [`ContentTypesInstallError::AlreadyInstalled`].
+///
+/// Only `show_in_rest` definitions reach the REST overlay. Built-in conflicts
+/// are validated before the already-installed check, so a bad batch is still
+/// reported after boot.
+pub fn install_content_types(
+    defs: &wprs_model::post_defs::ContentDefs,
+) -> Result<(), ContentTypesInstallError> {
+    for def in &defs.post_types {
+        if POST_TYPES.iter().any(|t| t.name == def.name) {
+            return Err(ContentTypesInstallError::ConflictsWithBuiltin {
+                name: def.name.clone(),
+            });
+        }
+    }
+    for def in &defs.taxonomies {
+        if TAXONOMIES.iter().any(|t| t.name == def.name) {
+            return Err(ContentTypesInstallError::ConflictsWithBuiltin {
+                name: def.name.clone(),
+            });
+        }
+    }
+    if overlay().is_some() {
+        return Err(ContentTypesInstallError::AlreadyInstalled);
+    }
+
+    let mut taxonomies = Vec::new();
+    let mut rest_taxonomies = Vec::new();
+    for def in defs.taxonomies.iter().filter(|def| def.show_in_rest) {
+        let args = taxonomy_args_from(def);
+        rest_taxonomies.push(crate::discovery::RestTaxonomy {
+            name: args.name,
+            label: leak(def.label.clone()),
+            types: args.types,
+            hierarchical: args.hierarchical,
+            rest_base: args.rest_base,
+        });
+        taxonomies.push(args);
+    }
+    let post_types: Vec<PostTypeArgs> = defs
+        .post_types
+        .iter()
+        .filter(|def| def.show_in_rest)
+        .map(post_type_args_from)
+        .collect();
+    let rest_types = post_types
+        .iter()
+        .map(|args| {
+            // R2: a type lists the REST-visible taxonomies attached to it.
+            let names = taxonomies
+                .iter()
+                .filter(|tax| tax.types.contains(&args.name))
+                .map(|tax| tax.name)
+                .collect();
+            crate::discovery::RestType {
+                name: args.name,
+                label: args.label.unwrap_or(args.name),
+                description: "",
+                hierarchical: args.hierarchical,
+                icon: None,
+                taxonomies: leak_slice(names),
+                rest_base: args.rest_base,
+                // The composed route table adds the dynamic collection/item
+                // patterns in `routes::dynamic_entries` (after
+                // `install_content_types`); `route_items` reads them back, so
+                // the stored value stays empty.
+                items_route: "",
+            }
+        })
+        .collect();
+
+    EXTRA
+        .set(ExtraTypes {
+            post_types,
+            taxonomies,
+            rest_types,
+            rest_taxonomies,
+        })
+        .map_err(|_| ContentTypesInstallError::AlreadyInstalled)
+}
+
+/// The overlay post types `discovery` enumerates after the built-in ones.
+pub(crate) fn installed_rest_types() -> std::slice::Iter<'static, crate::discovery::RestType> {
+    match overlay() {
+        Some(extra) => extra.rest_types.iter(),
+        None => [].iter(),
+    }
+}
+
+/// The overlay taxonomies `discovery` enumerates after the built-in ones.
+pub(crate) fn installed_rest_taxonomies()
+-> std::slice::Iter<'static, crate::discovery::RestTaxonomy> {
+    match overlay() {
+        Some(extra) => extra.rest_taxonomies.iter(),
+        None => [].iter(),
+    }
+}
+
+/// The registration args of the installed REST-visible post types, in plugin
+/// order (the builtin ones live in `POST_TYPES`).
+pub(crate) fn installed_post_type_args() -> std::slice::Iter<'static, PostTypeArgs> {
+    match overlay() {
+        Some(extra) => extra.post_types.iter(),
+        None => [].iter(),
+    }
+}
+
+/// Every taxonomy registration, builtin first and then the installed ones, so
+/// a post type can enumerate its object taxonomies in registration order.
+pub(crate) fn all_taxonomy_args() -> impl Iterator<Item = &'static TaxonomyArgs> {
+    let installed: &'static [TaxonomyArgs] = match overlay() {
+        Some(extra) => extra.taxonomies.as_slice(),
+        None => &[],
+    };
+    TAXONOMIES.iter().chain(installed.iter())
 }
 
 /// WP_Taxonomy::set_props: `cap`, merged over the default capabilities.
@@ -1383,4 +1683,82 @@ pub fn post_type_object<C: RestContext>(
         cap: edit.capabilities,
         supports: edit.supports,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContentTypesInstallError, install_content_types, post_type_args, taxonomy_args};
+    use wprs_model::post_defs::{ContentDefs, PostTypeDef, PostTypeFeature, TaxonomyDef};
+
+    /// One test drives the process-global overlay: it can be installed once, so
+    /// every assertion has to observe the same install.
+    #[test]
+    fn installs_show_in_rest_post_types_and_taxonomies() {
+        // 1. Empty overlay before the boot installation.
+        assert!(post_type_args("tutorial").is_none());
+
+        // 2. One REST post type, one hidden post type and one taxonomy.
+        let mut tutorial = PostTypeDef::new("tutorial").unwrap();
+        tutorial.label = "Tutorials".to_owned();
+        tutorial.has_archive = true;
+        tutorial.supports = vec![PostTypeFeature::Title, PostTypeFeature::Editor];
+        // Not queryable on the front end while still `public`: `viewable` must
+        // follow publicly_queryable for plugin types.
+        tutorial.publicly_queryable = false;
+        let mut software = PostTypeDef::new("software").unwrap();
+        software.show_in_rest = false;
+        // `map_meta_cap` defaults to off for CPTs; a type may opt in.
+        let mut podcast = PostTypeDef::new("podcast").unwrap();
+        podcast.map_meta_cap = true;
+        let tema = TaxonomyDef::new("tema", vec!["tutorial".to_owned()]).unwrap();
+        let defs = ContentDefs {
+            post_types: vec![tutorial, software, podcast],
+            taxonomies: vec![tema],
+        };
+        assert_eq!(install_content_types(&defs), Ok(()));
+
+        // 3. The REST post type and taxonomy are readable through the args.
+        let args = post_type_args("tutorial").unwrap();
+        assert_eq!(args.rest_base, "tutorials");
+        assert!(args.public);
+        assert!(!super::is_viewable(args));
+        assert!(!args.map_meta_cap, "CPTs leave map_meta_cap off by default");
+        assert!(
+            post_type_args("podcast").unwrap().map_meta_cap,
+            "a CPT that opts in keeps map_meta_cap on"
+        );
+        assert!(taxonomy_args("tema").is_some());
+
+        // 4. The discovery overlay lists the type and announces the collection
+        //    route the composed table really carries (PLAN-009 D6).
+        let ty = crate::discovery::types()
+            .find(|t| t.name == "tutorial")
+            .unwrap();
+        assert_eq!(ty.rest_base, "tutorials");
+        assert_eq!(ty.items_route, "");
+        assert_eq!(crate::discovery::route_items(ty), "/wp/v2/tutorials");
+        assert_eq!(ty.taxonomies, ["tema"]);
+
+        // 5. show_in_rest = false installs nothing.
+        assert!(post_type_args("software").is_none());
+        assert!(crate::discovery::types().all(|t| t.name != "software"));
+
+        // 6. The registry is install-once.
+        assert_eq!(
+            install_content_types(&defs),
+            Err(ContentTypesInstallError::AlreadyInstalled)
+        );
+
+        // 7. Built-in conflicts are reported before the installed check.
+        let conflicting = ContentDefs {
+            post_types: vec![PostTypeDef::new("page").unwrap()],
+            taxonomies: Vec::new(),
+        };
+        assert_eq!(
+            install_content_types(&conflicting),
+            Err(ContentTypesInstallError::ConflictsWithBuiltin {
+                name: "page".to_owned(),
+            })
+        );
+    }
 }

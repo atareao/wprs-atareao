@@ -12,6 +12,7 @@
 //! [`CapError::Unsupported`] instead of a guess.
 use crate::roles::RoleContext;
 use std::fmt;
+use std::sync::OnceLock;
 use wprs_hooks::{Callback, HookContext, Registry, apply_filters, do_action};
 use wprs_options::OptionError;
 use wprs_php::{Key, PhpArray, Value};
@@ -183,6 +184,7 @@ fn interpolate(value: &Value) -> Result<Vec<u8>, CapError> {
 
 /// A registered core post type's `map_meta_cap`, `capability_type` (singular
 /// base) and `cap` object, in property order.
+#[derive(Clone, Copy)]
 pub struct PostTypeCaps {
     pub name: &'static str,
     pub map_meta_cap: bool,
@@ -496,8 +498,135 @@ const fn font(name: &'static str) -> PostTypeCaps {
     }
 }
 
+/// Why a dynamic post type's capability map could not be installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapabilityInstallError {
+    /// A dynamic capability map is already installed in this process.
+    AlreadyInstalled,
+    /// A `(singular, plural)` pair collides with a core post type name.
+    ConflictsWithBuiltin { name: String },
+}
+impl fmt::Display for CapabilityInstallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyInstalled => {
+                write!(f, "dynamic capabilities already installed")
+            }
+            Self::ConflictsWithBuiltin { name } => {
+                write!(
+                    f,
+                    "content type name conflicts with a built-in type: {name}"
+                )
+            }
+        }
+    }
+}
+impl std::error::Error for CapabilityInstallError {}
+
+/// Dynamic content type capability maps installed by plugins, in order.
+static EXTRA: OnceLock<Vec<PostTypeCaps>> = OnceLock::new();
+/// The `(singular, plural)` pairs that produced [`EXTRA`], in order.
+static EXTRA_PAIRS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+/// get_post_type_capabilities for a registered CPT: the core `POST_CAPS` table
+/// with `posts` replaced by the plural label and the definition's
+/// `map_meta_cap`.
+fn dynamic_post_type(singular: String, plural: String, map_meta_cap: bool) -> PostTypeCaps {
+    let singular = leak(singular);
+    let plural = leak(plural);
+    let prefixed = |prefix: &'static str| -> &'static str {
+        Box::leak(format!("{prefix}_{plural}").into_boxed_str())
+    };
+    let cap = vec![
+        ("edit_post", prefixed("edit")),
+        ("read_post", prefixed("read")),
+        ("delete_post", prefixed("delete")),
+        ("edit_posts", prefixed("edit")),
+        ("edit_others_posts", prefixed("edit_others")),
+        ("delete_posts", prefixed("delete")),
+        ("publish_posts", prefixed("publish")),
+        ("read_private_posts", prefixed("read_private")),
+        ("read", "read"),
+        ("delete_private_posts", prefixed("delete_private")),
+        ("delete_published_posts", prefixed("delete_published")),
+        ("delete_others_posts", prefixed("delete_others")),
+        ("edit_private_posts", prefixed("edit_private")),
+        ("edit_published_posts", prefixed("edit_published")),
+        ("create_posts", prefixed("edit")),
+    ];
+    PostTypeCaps {
+        name: singular,
+        map_meta_cap,
+        capability_type: singular,
+        cap: Box::leak(cap.into_boxed_slice()),
+    }
+}
+
+/// Registers the capability maps of dynamic content types, once per process,
+/// honouring each definition's `map_meta_cap`.
+///
+/// `types` holds `(name, singular, plural, map_meta_cap)`: the post type key
+/// as registered, the `capability_type` bases, and whether generic
+/// capabilities map to their meta capabilities. The overlay is indexed under
+/// both `name` and `singular`, because `map_meta_cap` looks it up by post type
+/// name while `capability_type` only names the bases. Strings are leaked once
+/// at install to keep [`PostTypeCaps`] `'static`.
+pub fn install_capability_map_with_flags(
+    types: &[(String, String, String, bool)],
+) -> Result<(), CapabilityInstallError> {
+    if EXTRA.get().is_some() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    for (name, singular, plural, _) in types {
+        for candidate in [name, singular, plural] {
+            if POST_TYPES.iter().any(|t| t.name == candidate) {
+                return Err(CapabilityInstallError::ConflictsWithBuiltin {
+                    name: candidate.clone(),
+                });
+            }
+        }
+    }
+    let mut caps = Vec::new();
+    for (name, singular, plural, map_meta_cap) in types {
+        let entry = dynamic_post_type(singular.clone(), plural.clone(), *map_meta_cap);
+        if name == singular {
+            caps.push(entry);
+        } else {
+            // One capability set, reachable by the post type name and by the
+            // singular capability base.
+            caps.push(PostTypeCaps {
+                name: leak(name.clone()),
+                ..entry
+            });
+            caps.push(entry);
+        }
+    }
+    if EXTRA.set(caps).is_err() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    let pairs: Vec<(String, String)> = types
+        .iter()
+        .map(|(_, singular, plural, _)| (singular.clone(), plural.clone()))
+        .collect();
+    let _ = EXTRA_PAIRS.set(pairs);
+    Ok(())
+}
+
+/// The installed `(singular, plural)` dynamic content types, empty before install.
+pub(crate) fn installed_pairs() -> &'static [(String, String)] {
+    EXTRA_PAIRS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Looks a post type up among the core registrations, then the dynamic overlay.
 pub fn post_type(name: &[u8]) -> Option<&'static PostTypeCaps> {
-    POST_TYPES.iter().find(|t| t.name.as_bytes() == name)
+    if let Some(core) = POST_TYPES.iter().find(|t| t.name.as_bytes() == name) {
+        return Some(core);
+    }
+    EXTRA.get()?.iter().find(|t| t.name.as_bytes() == name)
 }
 
 /// The global `$post_type_meta_caps` after core registration, in order.
@@ -584,13 +713,58 @@ pub const TAXONOMIES: &[(&str, [&str; 4])] = &[
         ],
     ),
 ];
+/// Default `cap` of a taxonomy registered without explicit capabilities:
+/// WordPress' `register_taxonomy` fallback.
+const DEFAULT_TAXONOMY_CAPS: [&str; 4] = [
+    "manage_categories",
+    "manage_categories",
+    "manage_categories",
+    "edit_posts",
+];
+
+/// Taxonomy capability maps installed by plugins, in order.
+static EXTRA_TAXONOMIES: OnceLock<Vec<(&'static str, [&'static str; 4])>> = OnceLock::new();
+
+/// Registers the capability map of plugin-declared taxonomies, once per
+/// process.
+///
+/// A `TaxonomyDef` carries no capabilities yet, so every name gets WordPress'
+/// default map. A name that collides with a core taxonomy is rejected. An
+/// empty set still claims the install slot, mirroring
+/// [`install_capability_map_with_flags`].
+pub fn install_taxonomy_capability_map(names: &[String]) -> Result<(), CapabilityInstallError> {
+    if EXTRA_TAXONOMIES.get().is_some() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    for name in names {
+        if TAXONOMIES
+            .iter()
+            .any(|(n, _)| n.as_bytes() == name.as_bytes())
+        {
+            return Err(CapabilityInstallError::ConflictsWithBuiltin { name: name.clone() });
+        }
+    }
+    let caps: Vec<(&'static str, [&'static str; 4])> = names
+        .iter()
+        .map(|name| (leak(name.clone()), DEFAULT_TAXONOMY_CAPS))
+        .collect();
+    if EXTRA_TAXONOMIES.set(caps).is_err() {
+        return Err(CapabilityInstallError::AlreadyInstalled);
+    }
+    Ok(())
+}
+
 /// get_taxonomy( $name ) is not false.
 pub fn taxonomy_registered(name: &[u8]) -> bool {
     taxonomy(name).is_some()
 }
 
 fn taxonomy(name: &[u8]) -> Option<&'static [&'static str; 4]> {
-    TAXONOMIES
+    if let Some((_, caps)) = TAXONOMIES.iter().find(|(n, _)| n.as_bytes() == name) {
+        return Some(caps);
+    }
+    EXTRA_TAXONOMIES
+        .get()?
         .iter()
         .find(|(n, _)| n.as_bytes() == name)
         .map(|(_, caps)| caps)
@@ -1924,5 +2098,135 @@ pub fn register_defaults<C: CapabilityContext + 'static>(
             10,
             return_true(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has(roles: &PhpArray, role: &str, cap: &str) -> bool {
+        let Some(Value::Array(entry)) = roles.get_bytes(role.as_bytes()) else {
+            return false;
+        };
+        let Some(Value::Array(caps)) = entry.get_bytes(b"capabilities") else {
+            return false;
+        };
+        caps.get_bytes(cap.as_bytes())
+            .is_some_and(wprs_php::Value::to_bool)
+    }
+
+    /// One test only: the install `OnceLock`s are process-wide, so the dynamic
+    /// post type and the role grants must be asserted from one install.
+    #[test]
+    fn install_capability_map_registers_dynamic_cpt_and_role_caps() {
+        assert!(post_type(b"capitulo").is_none());
+        assert!(post_type(b"tutorial").is_none());
+
+        assert_eq!(
+            install_capability_map_with_flags(&[(
+                "page".to_string(),
+                "page".to_string(),
+                "pages".to_string(),
+                true
+            )]),
+            Err(CapabilityInstallError::ConflictsWithBuiltin {
+                name: "page".to_string()
+            })
+        );
+
+        install_capability_map_with_flags(&[
+            (
+                "capitulo".to_string(),
+                "capitulo".to_string(),
+                "capitulos".to_string(),
+                true,
+            ),
+            // A CPT whose capability bases differ from its registered name and
+            // which keeps WordPress's CPT default, `map_meta_cap = false`.
+            (
+                "tutorial".to_string(),
+                "cap".to_string(),
+                "caps".to_string(),
+                false,
+            ),
+        ])
+        .expect("fresh install");
+
+        let cpt = post_type(b"capitulo").expect("installed cpt");
+        assert!(cpt.map_meta_cap);
+        assert_eq!(cpt.capability_type, "capitulo");
+        for (key, value) in [
+            ("edit_post", "edit_capitulos"),
+            ("read_post", "read_capitulos"),
+            ("delete_post", "delete_capitulos"),
+            ("edit_posts", "edit_capitulos"),
+            ("edit_others_posts", "edit_others_capitulos"),
+            ("delete_posts", "delete_capitulos"),
+            ("publish_posts", "publish_capitulos"),
+            ("read_private_posts", "read_private_capitulos"),
+            ("read", "read"),
+            ("delete_private_posts", "delete_private_capitulos"),
+            ("delete_published_posts", "delete_published_capitulos"),
+            ("delete_others_posts", "delete_others_capitulos"),
+            ("edit_private_posts", "edit_private_capitulos"),
+            ("edit_published_posts", "edit_published_capitulos"),
+            ("create_posts", "edit_capitulos"),
+        ] {
+            assert_eq!(cpt.get(key), Some(value), "cap key {key}");
+        }
+
+        assert_eq!(
+            install_capability_map_with_flags(&[(
+                "otro".to_string(),
+                "otro".to_string(),
+                "otros".to_string(),
+                true
+            )]),
+            Err(CapabilityInstallError::AlreadyInstalled)
+        );
+
+        // The name-keyed entry resolves to the same caps as the singular key.
+        let tutorial = post_type(b"tutorial").expect("name-keyed overlay entry");
+        assert_eq!(tutorial.capability_type, "cap");
+        assert_eq!(tutorial.get("edit_posts"), Some("edit_caps"));
+        // The flag travels with the definition; a CPT that leaves the
+        // WordPress default keeps `map_meta_cap` off.
+        assert!(!tutorial.map_meta_cap);
+        let singular = post_type(b"cap").expect("singular-keyed overlay entry");
+        assert_eq!(singular.capability_type, "cap");
+        assert_eq!(singular.get("edit_posts"), Some("edit_caps"));
+        assert!(!singular.map_meta_cap);
+
+        // Taxonomy capabilities: builtin conflicts, one-install semantics and
+        // the WordPress default map.
+        assert_eq!(
+            install_taxonomy_capability_map(&["category".to_string()]),
+            Err(CapabilityInstallError::ConflictsWithBuiltin {
+                name: "category".to_string()
+            })
+        );
+        assert!(!taxonomy_registered(b"tema"));
+        install_taxonomy_capability_map(&["tema".to_string()]).expect("fresh taxonomy install");
+        assert_eq!(
+            taxonomy(b"tema"),
+            Some(&[
+                "manage_categories",
+                "manage_categories",
+                "manage_categories",
+                "edit_posts"
+            ])
+        );
+        assert_eq!(
+            install_taxonomy_capability_map(&["otro".to_string()]),
+            Err(CapabilityInstallError::AlreadyInstalled)
+        );
+
+        let mut roles = PhpArray::new();
+        crate::roles::populate_roles(&mut roles).expect("populate roles");
+        assert!(has(&roles, "editor", "edit_capitulos"));
+        assert!(has(&roles, "administrator", "read_capitulos"));
+        assert!(!has(&roles, "subscriber", "edit_capitulos"));
+        assert!(!has(&roles, "author", "edit_capitulos"));
     }
 }

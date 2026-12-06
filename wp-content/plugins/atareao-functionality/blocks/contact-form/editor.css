@@ -1,0 +1,17 @@
+/**
+ * Bloque Contact Form — estilos del editor.
+ *
+ * `style.css` también se carga en el editor (scope `Both`) y el propio `<form>`
+ * de la previsualización lleva la clase `.wp-block-atareao-contact-form`, así
+ * que hereda el mismo aspecto que el front (WYSIWYG). Aquí solo se ajusta el
+ * cursor de los controles de solo lectura; NO se altera la caja del formulario.
+ */
+
+.atareao-contact-form-preview input[readonly],
+.atareao-contact-form-preview textarea[readonly] {
+    cursor: default;
+}
+
+.atareao-contact-form-preview .atareao-contact-submit:disabled {
+    cursor: default;
+}

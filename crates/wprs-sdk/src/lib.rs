@@ -25,14 +25,16 @@ pub use wprs_theme as theme;
 pub use extensions::{
     AdminPageHandler, AdminPageMeta, AdminPageRegistration, AdminPageRequest, AdminPageResponse,
     BlockBindingSource, BlockBindingValueFn, DiscoveredExtension, ExtensionContext,
-    ExtensionRegistry, HostAttachmentInfo, HostPostSummary, MetaBoxPost, MetaBoxRegistration,
-    MetaBoxRenderFn, MetaBoxSaveFn, PluginHost, RestPostFieldGetFn, RestPostFieldRegistration,
-    RestPostFieldUpdateFn, SecurityFailureOutcome, SecurityGate, SecurityPolicy, SharedStateMap,
-    ShortcodeCallback, ShortcodeRegistration, register_admin_page, register_block_bindings_source,
-    register_meta_box, register_rest_post_field, register_shortcode, set_security_gate,
-    set_security_policy,
+    ExtensionRegistry, HostAttachmentInfo, HostPostQuery, HostPostSummary, HostRequest,
+    HostResponse, MetaBoxPost, MetaBoxRegistration, MetaBoxRenderFn, MetaBoxSaveFn, PluginHost,
+    RestPostFieldGetFn, RestPostFieldRegistration, RestPostFieldUpdateFn, SecurityFailureOutcome,
+    SecurityGate, SecurityPolicy, SharedStateMap, ShortcodeCallback, ShortcodeRegistration,
+    register_admin_page, register_block_bindings_source, register_meta_box,
+    register_rest_post_field, register_shortcode, set_security_gate, set_security_policy,
 };
-pub use plugin::{Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible};
+pub use plugin::{
+    BlockDef, Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible,
+};
 
 #[cfg(test)]
 mod tests {
@@ -51,6 +53,8 @@ mod tests {
     use wprs_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
     use wprs_php::Value;
 
+    use crate::extensions::{HostPostQuery, PluginHost, SharedStateMap};
+
     /// Minimal in-memory request context used to exercise SDK plugins in tests.
     struct TestCtx {
         hooks: Hooks<Self>,
@@ -61,6 +65,8 @@ mod tests {
         kses: KsesState<OptionError>,
         options: HashMap<Vec<u8>, Vec<u8>>,
         is_singular_post: bool,
+        extensions: ExtensionRegistry<Self>,
+        shared_state: SharedStateMap,
     }
 
     impl Default for TestCtx {
@@ -74,7 +80,39 @@ mod tests {
                 kses: KsesState::default(),
                 options: HashMap::new(),
                 is_singular_post: true,
+                extensions: ExtensionRegistry::new(),
+                shared_state: SharedStateMap::new(),
             }
+        }
+    }
+
+    impl ExtensionContext for TestCtx {
+        fn extensions(&mut self) -> &mut ExtensionRegistry<Self> {
+            &mut self.extensions
+        }
+        fn extensions_ref(&self) -> &ExtensionRegistry<Self> {
+            &self.extensions
+        }
+    }
+
+    impl PluginHost for TestCtx {
+        fn host_site_url(&mut self) -> String {
+            "http://example.test".into()
+        }
+        fn host_admin_url(&mut self, path: &str) -> String {
+            format!("http://example.test/wp-admin/{path}")
+        }
+        fn host_current_user_can(&mut self, _cap: &str) -> bool {
+            false
+        }
+        fn host_create_nonce(&mut self, _action: &str) -> String {
+            String::new()
+        }
+        fn host_verify_nonce(&mut self, _nonce: &str, _action: &str) -> bool {
+            false
+        }
+        fn host_shared_state(&self) -> &SharedStateMap {
+            &self.shared_state
         }
     }
 
@@ -335,5 +373,76 @@ mod tests {
         ));
         // ReadingTime still loaded cleanly after Panicky panicked.
         assert!(has_filter(&mut cx, hooks::THE_CONTENT.name));
+    }
+
+    /// `esc_url_raw` mirrors the storage sanitizer: it keeps query strings and
+    /// ampersands intact (unlike `esc_url`, which targets HTML display), while
+    /// still refusing a disallowed protocol.
+    #[test]
+    fn esc_url_raw_keeps_query_strings_and_rejects_bad_protocols() {
+        let mut cx = TestCtx::default();
+
+        let kept = crate::formatting::esc_url_raw(&mut cx, "https://x/a.mp3?src=1&v=2")
+            .expect("valid url");
+        assert_eq!(kept, "https://x/a.mp3?src=1&v=2");
+
+        // `esc_url` (display context) would rewrite the `&`.
+        let displayed =
+            crate::formatting::esc_url(&mut cx, "https://x/a.mp3?src=1&v=2").expect("valid url");
+        assert_ne!(displayed, kept);
+
+        let rejected =
+            crate::formatting::esc_url_raw(&mut cx, "javascript:alert(1)").expect("sanitized");
+        assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
+    #[test]
+    fn host_post_query_defaults_and_unimplemented_capabilities_are_inert() {
+        let query = HostPostQuery::default();
+        assert!(query.post_type.is_empty());
+        assert_eq!(query.limit, 0);
+        assert!(query.slug.is_none());
+        assert!(query.meta_key.is_none());
+        assert!(query.meta_value.is_none());
+        assert!(query.post_parent.is_none());
+
+        // A mock host that does not override the new methods must not panic:
+        // redirects are dropped and post queries come back empty (R6).
+        let mut cx = TestCtx::default();
+        cx.host_redirect("/tutorial/linux-basico/3/", 301);
+        assert!(cx.host_query_posts(&query).is_empty());
+        assert!(cx.host_post_summary(1).is_none());
+    }
+
+    /// A mock host that does not override the request/response methods keeps
+    /// compiling and behaves inertly: an empty request and a dropped response.
+    #[test]
+    fn plugin_host_request_and_response_defaults_are_inert() {
+        let mut cx = TestCtx::default();
+        let request = cx.host_request();
+        assert_eq!(request.method, "");
+        assert!(request.query.is_empty());
+        assert!(request.post.is_empty());
+        assert!(!request.is_post());
+        cx.host_set_response(crate::extensions::HostResponse::Html {
+            status: 200,
+            body: "ignored".into(),
+        });
+    }
+
+    /// `HostPostSummary` carries the raw `post_name` separately from `url`, so
+    /// plugins can resolve rewrite placeholders (`%tutorial_slug%`) even under
+    /// plain permalinks where the slug is absent from the URL.
+    #[test]
+    fn host_post_summary_exposes_slug_independently_of_url() {
+        let summary = HostPostSummary {
+            id: 3,
+            title: "Linux básico".into(),
+            url: "https://example.com/?p=3".into(),
+            post_type: "tutorial".into(),
+            status: "publish".into(),
+            slug: "linux-basico".into(),
+        };
+        assert_eq!(summary.slug, "linux-basico");
     }
 }

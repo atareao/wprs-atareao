@@ -62,6 +62,20 @@ pub struct RewriteExtras {
     pub non_wp_rules: Vec<(String, String)>,
     /// `$endpoints`: `(places, name, query_var)`.
     pub endpoints: Vec<(i64, String, Value)>,
+    pub permastructs: Vec<(String, String, bool, u32)>,
+    /// `add_rewrite_tag()` registrations: `(tag, regex, query)`.
+    pub tags: Vec<(String, String, String)>,
+}
+
+impl RewriteExtras {
+    /// True when no rule, tag or permastruct was registered.
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+            && self.permastructs.is_empty()
+            && self.extra_rules_top.is_empty()
+            && self.extra_rules.is_empty()
+            && self.non_wp_rules.is_empty()
+    }
 }
 
 fn set_rule(rules: &mut Vec<(String, String)>, regex: &str, query: &str) {
@@ -107,4 +121,37 @@ pub fn add_rewrite_endpoint(
             public_query_vars.push(qv);
         }
     }
+}
+
+/// `add_rewrite_tag` for `RewriteExtras` — registers a tag regex and query var
+/// without needing the full `Rewrite` object. The query var is derived from the tag
+/// if not provided (matching WP behavior).
+pub fn add_rewrite_tag_extras(extras: &mut RewriteExtras, tag: &str, regex: &str, query: &str) {
+    // Validate tag format: %tag%
+    let bytes = tag.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'%' || bytes[bytes.len() - 1] != b'%' {
+        return;
+    }
+    let mut query = query.to_string();
+    if query.is_empty() || query == "0" {
+        let qv = tag.trim_matches('%').to_string();
+        query = format!("{qv}=");
+    }
+    extras
+        .tags
+        .push((tag.to_string(), regex.to_string(), query));
+}
+
+/// `add_permastruct` for `RewriteExtras` — registers a permastruct without needing
+/// the full `Rewrite` object. Stored for later processing by `Rewrite::load()`.
+pub fn add_permastruct_extras(
+    extras: &mut RewriteExtras,
+    name: &str,
+    structure: &str,
+    with_front: bool,
+    ep_mask: u32,
+) {
+    extras
+        .permastructs
+        .push((name.to_string(), structure.to_string(), with_front, ep_mask));
 }

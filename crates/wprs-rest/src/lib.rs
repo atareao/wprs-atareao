@@ -184,7 +184,10 @@ mod terms;
 #[path = "endpoints/wp_rest_themes_controller.rs"]
 pub mod themes;
 mod type_objects;
-pub use type_objects::{PostTypeObject, TaxonomyObject, post_type_object, taxonomy_object};
+pub use type_objects::{
+    ContentTypesInstallError, PostTypeObject, TaxonomyObject, install_content_types,
+    post_type_object, taxonomy_object,
+};
 pub mod url;
 mod url_details;
 pub mod url_details_controller;
@@ -519,7 +522,9 @@ pub(crate) struct RestResponse {
     pub headers: IndexMap<String, String>,
     pub data: Value,
     pub links: Links,
-    pub matched_route: Option<usize>,
+    /// The route descriptor that matched, for rematching in
+    /// rest_send_allow_header; compared by identity.
+    pub matched_route: Option<&'static routes::RouteEntry>,
     /// The handler already applied the `_fields` link check itself
     /// (WP_REST_Server::get_index), so every link it added is output.
     pub links_checked: bool,
@@ -627,9 +632,9 @@ pub(crate) fn forbidden() -> RestErrorResponse {
     }
 }
 
-/// A matched route: the route-table index and its named URL parameters.
+/// A matched route: the route descriptor and its named URL parameters.
 pub(crate) struct Matched {
-    pub index: usize,
+    pub entry: &'static routes::RouteEntry,
     pub params: Vec<(String, Vec<u8>)>,
 }
 impl Matched {
@@ -644,8 +649,7 @@ impl Matched {
 /// Precompiled route entry for fast REST dispatch without per-request PCRE compilation
 /// or linear scans across unrelated prefixes.
 struct CompiledRouteEntry {
-    index: usize,
-    methods: &'static [&'static str],
+    entry: &'static routes::RouteEntry,
     client_media_only: bool,
     /// Non-empty ASCII lowercase literal prefix before the first regex metacharacter.
     literal_prefix: Vec<u8>,
@@ -663,13 +667,50 @@ struct CompiledRouteTable {
     exact_safe: std::collections::HashMap<Vec<u8>, Vec<usize>>,
 }
 
+/// The composed route table, compiled on first use.
+static COMPILED_ROUTES: std::sync::OnceLock<CompiledRouteTable> = std::sync::OnceLock::new();
+
+/// Whether the composed route table has already been compiled.
+///
+/// The table is lazy: [`compiled_routes`] builds it on the first request. Boot
+/// must install the content overlay (`install_content_types`) before that, so
+/// `wprs-runtime` asserts this is still `false` before installing.
+pub fn route_table_compiled() -> bool {
+    COMPILED_ROUTES.get().is_some()
+}
+
 fn compiled_routes() -> &'static CompiledRouteTable {
-    static TABLE: std::sync::OnceLock<CompiledRouteTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut entries = Vec::with_capacity(routes::ROUTES.len());
+    COMPILED_ROUTES.get_or_init(|| {
+        // The composed table (design D1/D2) is built here, in the same
+        // `OnceLock` that compiles it, so it observes `install_content_types`
+        // exactly once: after boot installed the plugin content and before any
+        // request is served (D8). `wprs_runtime::install_plugin_content`
+        // debug-asserts `!route_table_compiled()` for the same ordering
+        // invariant. Builtins keep their `ROUTES` order and the
+        // dynamic routes follow in registration order; a colliding or invalid
+        // `rest_base` is dropped by `routes::dynamic_entries` with a warning.
+        let mut composed = routes::builtin_entries();
+        let dynamic = routes::dynamic_entries(
+            &composed,
+            type_objects::installed_rest_types()
+                .map(|rest_type| (rest_type.name, rest_type.rest_base)),
+            type_objects::installed_rest_taxonomies()
+                .map(|taxonomy| (taxonomy.name, taxonomy.rest_base)),
+        );
+        composed.extend(dynamic);
+        // Leaked once per process so `Matched` can hold a `&'static` descriptor.
+        let composed: &'static [routes::RouteEntry] = Box::leak(composed.into_boxed_slice());
+        let mut entries = Vec::with_capacity(composed.len());
         let mut exact_candidates: std::collections::HashMap<Vec<u8>, Vec<usize>> =
             std::collections::HashMap::new();
-        for (index, &(pattern, methods)) in routes::ROUTES.iter().enumerate() {
+        for (index, entry) in composed.iter().enumerate() {
+            let pattern = entry.pattern;
+            // D2: a builtin is exactly the entry with a `ROUTES` index.
+            debug_assert_eq!(
+                entry.builtin_index.is_some(),
+                entry.origin == routes::RouteOrigin::Builtin,
+                "builtin_index and RouteOrigin::Builtin disagree for {pattern}"
+            );
             let client_media_only = routes::CLIENT_MEDIA_ROUTES.contains(&pattern);
             let regex = wprs_php::pcre::compile(format!("@^{pattern}$@i").as_bytes())
                 .expect("pinned REST route regex");
@@ -696,8 +737,7 @@ fn compiled_routes() -> &'static CompiledRouteTable {
                     .push(index);
             }
             entries.push(CompiledRouteEntry {
-                index,
-                methods,
+                entry,
                 client_media_only,
                 literal_prefix,
                 exact_literal,
@@ -706,7 +746,12 @@ fn compiled_routes() -> &'static CompiledRouteTable {
             });
         }
         // Only put a literal route in `exact_safe` if NO earlier dynamic route
-        // matches that exact literal path (preserving exact first-match semantics).
+        // matches that exact literal path (preserving exact first-match
+        // semantics). Indices are positions in the composed table, so a builtin
+        // literal can be shadowed by a builtin or a dynamic route registered
+        // before it; a composed table lists builtins first, so no builtin can
+        // be shadowed by a dynamic route unless the earlier route regex already
+        // covers the path.
         let mut exact_safe = std::collections::HashMap::with_capacity(exact_candidates.len());
         for (lit, indices) in exact_candidates {
             let first_idx = indices[0];
@@ -722,6 +767,88 @@ fn compiled_routes() -> &'static CompiledRouteTable {
             exact_safe,
         }
     })
+}
+
+/// The origin of `route` in the composed table, `None` for a builtin pattern
+/// or a route the table does not carry.
+pub(crate) fn dynamic_route_origin(route: &str) -> Option<routes::RouteOrigin> {
+    compiled_routes()
+        .entries
+        .iter()
+        .map(|entry| entry.entry)
+        .find(|entry| entry.pattern == route)
+        .and_then(|entry| match entry.origin {
+            routes::RouteOrigin::Builtin => None,
+            origin => Some(origin),
+        })
+}
+
+/// The interned collection pattern a dynamic type or taxonomy owns, when the
+/// composed table still routes it: a colliding `rest_base` or an invalid one
+/// leaves the origin without a route (PLAN-009 D6).
+pub(crate) fn dynamic_route_pattern(origin: routes::RouteOrigin) -> Option<&'static str> {
+    compiled_routes()
+        .entries
+        .iter()
+        .map(|entry| entry.entry)
+        .find(|entry| entry.origin == origin && !entry.pattern.ends_with(crate::posts::ITEM_SUFFIX))
+        .map(|entry| entry.pattern)
+}
+
+/// The composed table's dynamic routes, split by origin and built once:
+/// post type routes first, then taxonomy routes, each in registration order.
+///
+/// One pass over the table feeds both accessors, so the filter never runs twice.
+fn dynamic_route_sets() -> (
+    &'static [&'static routes::RouteEntry],
+    &'static [&'static routes::RouteEntry],
+) {
+    static SETS: std::sync::OnceLock<(
+        Vec<&'static routes::RouteEntry>,
+        Vec<&'static routes::RouteEntry>,
+    )> = std::sync::OnceLock::new();
+    let (post_types, taxonomies) = SETS.get_or_init(|| {
+        let mut post_types = Vec::new();
+        let mut taxonomies = Vec::new();
+        for entry in compiled_routes().entries.iter().map(|entry| entry.entry) {
+            match entry.origin {
+                routes::RouteOrigin::Builtin => {}
+                routes::RouteOrigin::PostType(_) => post_types.push(entry),
+                routes::RouteOrigin::Taxonomy(_) => taxonomies.push(entry),
+            }
+        }
+        (post_types, taxonomies)
+    });
+    (post_types.as_slice(), taxonomies.as_slice())
+}
+
+/// The composed table's post type routes (collection and item), built once.
+///
+/// PLAN-009 D4: the builtin handlers stay registered as they are; these are
+/// the extra routes the overlay contributes, and they resolve their type from
+/// the matched pattern instead of a compiled-in constant.
+pub(crate) fn dynamic_post_type_routes() -> &'static [&'static routes::RouteEntry] {
+    dynamic_route_sets().0
+}
+
+/// The composed table's taxonomy routes (collection and item), built once.
+///
+/// PLAN-009 R7: like the post type routes above, the builtin registrations stay
+/// untouched and these resolve their taxonomy from the matched pattern.
+pub(crate) fn dynamic_taxonomy_routes() -> &'static [&'static routes::RouteEntry] {
+    dynamic_route_sets().1
+}
+
+/// The interned pattern of `route` when the composed table routes it.
+///
+/// PLAN-009 D6: links (`wp:items`, term routes) are only announced for routes
+/// that exist, so they ask the composed table instead of assuming a shape.
+pub(crate) fn route_pattern(route: &str) -> Option<&'static str> {
+    compiled_routes()
+        .entries
+        .iter()
+        .map(|entry| entry.entry.pattern)
+        .find(|pattern| *pattern == route)
 }
 
 /// WP_REST_Server::match_request_to_handler: the first route whose pattern
@@ -742,9 +869,9 @@ pub(crate) fn match_route<C: RestContext>(
                 if !client_media && entry.client_media_only {
                     continue;
                 }
-                if method == "*" || entry.methods.contains(&method) {
+                if method == "*" || entry.entry.methods.contains(&method) {
                     return Ok(Some(Matched {
-                        index: entry.index,
+                        entry: entry.entry,
                         params: Vec::new(),
                     }));
                 }
@@ -763,15 +890,15 @@ pub(crate) fn match_route<C: RestContext>(
                 if lower.len() != entry.literal_prefix.len() {
                     continue;
                 }
-                if method != "*" && !entry.methods.contains(&method) {
+                if method != "*" && !entry.entry.methods.contains(&method) {
                     continue;
                 }
                 return Ok(Some(Matched {
-                    index: entry.index,
+                    entry: entry.entry,
                     params: Vec::new(),
                 }));
             }
-            if method != "*" && !entry.methods.contains(&method) {
+            if method != "*" && !entry.entry.methods.contains(&method) {
                 continue;
             }
             let captures = entry
@@ -786,7 +913,7 @@ pub(crate) fn match_route<C: RestContext>(
                 }
             }
             return Ok(Some(Matched {
-                index: entry.index,
+                entry: entry.entry,
                 params,
             }));
         }
@@ -796,7 +923,7 @@ pub(crate) fn match_route<C: RestContext>(
         if !client_media && entry.client_media_only {
             continue;
         }
-        if method != "*" && !entry.methods.contains(&method) {
+        if method != "*" && !entry.entry.methods.contains(&method) {
             continue;
         }
         let captures = entry
@@ -811,7 +938,7 @@ pub(crate) fn match_route<C: RestContext>(
             }
         }
         return Ok(Some(Matched {
-            index: entry.index,
+            entry: entry.entry,
             params,
         }));
     }
@@ -828,7 +955,7 @@ fn permission<C: RestContext>(
     args: &PhpArray,
     upload_type: Option<&[u8]>,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
-    let route = routes::ROUTES[matched.index].0;
+    let route = matched.entry.pattern;
     if method == "GET" && (route == "/" || index::NAMESPACE_ROUTES.contains(&route)) {
         // The index routes register no permission_callback.
         return Ok(Ok(()));
@@ -854,7 +981,8 @@ pub(crate) fn allowed_methods<C: RestContext>(
     args: &PhpArray,
     request_method: &str,
 ) -> Result<Vec<&'static str>, RestError> {
-    let (route, methods) = routes::ROUTES[matched.index];
+    let route = matched.entry.pattern;
+    let methods = matched.entry.methods;
     // One handler registered for every method: rest_send_allow_header
     // checks its permission_callback once, for the request's own method.
     if route == abilities::RUN {
@@ -968,14 +1096,7 @@ pub(crate) fn target_hints<C: RestContext>(
         return Ok(None);
     };
     // from_url keeps the other query arguments; invalid ones give no hints.
-    let Ok(q) = params::validate(
-        ctx,
-        routes::ROUTES[matched.index].0,
-        "GET",
-        &parsed,
-        &matched,
-    )?
-    else {
+    let Ok(q) = params::validate(ctx, matched.entry.pattern, "GET", &parsed, &matched)? else {
         return Ok(None);
     };
     let allowed = allowed_methods(ctx, &matched, &q, &PhpArray::new(), "GET")?;
@@ -1336,15 +1457,15 @@ fn dispatch_with_query<C: RestContext + 'static>(
         ));
     };
     if wprs_auth::capabilities::CapabilityContext::current_user_id(ctx) != 0
-        && !handlers::logged_in_ported::<C>(routes::ROUTES[matched.index].0)
+        && !handlers::logged_in_ported::<C>(matched.entry.pattern)
     {
         return unsupported(format!(
             "logged-in REST requests to {}",
-            routes::ROUTES[matched.index].0
+            matched.entry.pattern
         ));
     }
     // has_valid_params and sanitize_params run before the permission check.
-    let route_pattern = routes::ROUTES[matched.index].0;
+    let route_pattern = matched.entry.pattern;
     let mut validation_args = get.clone();
     if !plugins::is_route(route_pattern) {
         for name in handlers::handler_validated_args(route_pattern, method) {
@@ -1368,14 +1489,14 @@ fn dispatch_with_query<C: RestContext + 'static>(
         match params::validate(ctx, validation_route, method, &validation_args, &matched)? {
             Ok(query) => query,
             Err(mut response) => {
-                response.matched_route = Some(matched.index);
+                response.matched_route = Some(matched.entry);
                 return Ok(Some(response));
             }
         };
     // sanitize_params sanitizes each parameter type on its own; links read
     // the GET type only.
     if let Some(url) = query_params {
-        match params::validate(ctx, routes::ROUTES[matched.index].0, method, url, &matched)? {
+        match params::validate(ctx, matched.entry.pattern, method, url, &matched)? {
             Ok(url_query) => query.raw = url_query.raw,
             Err(_) => return unsupported("invalid URL parameters under a GET JSON body"),
         }
@@ -1393,7 +1514,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
         && !missing.is_empty()
     {
         let mut response = handlers::missing_params_response(&missing);
-        response.matched_route = Some(matched.index);
+        response.matched_route = Some(matched.entry);
         return Ok(Some(response));
     }
     if matches!(method, "POST" | "PUT" | "PATCH")
@@ -1403,7 +1524,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
         )
         && let Some(mut response) = comment_note_meta::validate_params(get)
     {
-        response.matched_route = Some(matched.index);
+        response.matched_route = Some(matched.entry);
         return Ok(Some(response));
     }
     let files: &[(Vec<u8>, media_writes::UploadedFile)] =
@@ -1417,7 +1538,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
             files,
         };
         if let Some(mut response) = check(ctx, &request)? {
-            response.matched_route = Some(matched.index);
+            response.matched_route = Some(matched.entry);
             return Ok(Some(response));
         }
     }
@@ -1431,7 +1552,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
     let outcome: Outcome = match allowed {
         Err(error) => Ok(Err(error)),
         Ok(()) => {
-            let route = routes::ROUTES[matched.index].0;
+            let route = matched.entry.pattern;
             if method != "GET"
                 && route != block_renderer::ROUTE
                 && let Some(name) = ctx.unported_write_constant()
@@ -1459,7 +1580,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
         Ok(response) => response,
         Err(error) => error.into_response_localized(ctx),
     };
-    response.matched_route = Some(matched.index);
+    response.matched_route = Some(matched.entry);
     Ok(Some(response))
 }
 
@@ -1565,7 +1686,7 @@ fn embed_request<C: RestContext + 'static>(ctx: &mut C, href: &[u8]) -> Result<V
     let per_page = Key::from_bytes(b"per_page".to_vec());
     if !get.get(&per_page).is_some_and(Value::to_bool)
         && let Some(matched) = match_route(ctx, &route, "GET")?
-        && params::has_per_page(routes::ROUTES[matched.index].0)
+        && params::has_per_page(matched.entry.pattern)
     {
         get.insert(per_page, Value::Int(100));
     }
@@ -1591,14 +1712,14 @@ pub(crate) fn send_allow_header<C: RestContext + 'static>(
     arguments: Option<&PhpArray>,
     result: &mut RestResponse,
 ) -> Result<(), RestError> {
-    if let Some(index) = result.matched_route {
+    if let Some(entry) = result.matched_route {
         let matched = match_route(ctx, route, if method == "OPTIONS" { "*" } else { method })?
-            .filter(|m| m.index == index)
+            .filter(|m| std::ptr::eq(m.entry, entry))
             .ok_or_else(|| RestError::Unsupported("rematching REST route".into()))?;
         // Successful post writes and term creates/updates set the request's
         // context to 'edit' before rest_send_allow_header runs.
         let mut allow_get = get.clone();
-        let route_pattern = routes::ROUTES[matched.index].0;
+        let route_pattern = matched.entry.pattern;
         let term_route = route_pattern.starts_with("/wp/v2/categories")
             || route_pattern.starts_with("/wp/v2/tags");
         // A comment create sets 'edit' only for moderators.

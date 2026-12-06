@@ -79,6 +79,9 @@ impl wprs_theme::ThemeContext for Ctx {
     fn check_theme_switched(&mut self) -> Result<(), wprs_theme::ThemeError> {
         crate::admin::check_theme_switched(self).map_err(wprs_theme::ThemeError::Unsupported)
     }
+    fn take_pending_redirect(&mut self) -> Option<(Vec<u8>, u16)> {
+        self.pending_redirect.take()
+    }
     fn theme_hash(&mut self, data: &[u8]) -> Result<Vec<u8>, wprs_theme::ThemeError> {
         wprs_auth::cookie::wp_hash(self, data, "auth")
             .map(String::into_bytes)

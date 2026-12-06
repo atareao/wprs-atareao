@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 wprs-php = { path = "../wprs-php" }
+wprs-block-defs = { path = "../wprs-block-defs" }
 wprs-hooks = { path = "../wprs-hooks" }
 serde_json.workspace = true
 stacker = "0.1"

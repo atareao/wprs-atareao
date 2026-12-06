@@ -716,8 +716,7 @@ impl TagProcessor {
                 return false;
             }
             at += 2;
-            for i in 0..tag_length {
-                let tag_char = tag_name[i];
+            for (i, &tag_char) in tag_name.iter().enumerate() {
                 let html_char = self.html[at + i];
                 if html_char != tag_char && html_char.to_ascii_uppercase() != tag_char {
                     at += i;

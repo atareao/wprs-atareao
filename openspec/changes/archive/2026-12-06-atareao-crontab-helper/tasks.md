@@ -1,0 +1,1 @@
+- [x] 4.2 **C6** Verificación final, revisión, documentación (`docs/crontab-helper-block.md`) y PR a `development`.

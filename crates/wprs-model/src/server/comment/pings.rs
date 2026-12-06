@@ -395,8 +395,7 @@ pub(crate) fn allow_loopback_port(ctx: &mut Ctx, port: i64) {
 /// flag (newest first) and gets `do_trackbacks()`.
 pub(crate) fn do_all_trackbacks(ctx: &mut Ctx) -> Result<()> {
     let prefix = ctx.database.prefix().to_string();
-    let types = wprs_model::registry::POST_TYPES
-        .iter()
+    let types = wprs_model::registry::all_post_types()
         .map(|t| format!("'{}'", t.name))
         .collect::<Vec<_>>()
         .join(", ");

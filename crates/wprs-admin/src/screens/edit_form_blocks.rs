@@ -926,7 +926,15 @@ pub fn enqueue_block_editor_assets_with(
         &mut styles,
     );
     (admin.scripts, admin.styles) = (scripts, styles);
-    result
+    result?;
+    // The active plugins' `Editor`/`Both` assets, after the core and theme
+    // callbacks (B2b). The editor ignores `for_block`: it must be able to
+    // insert the block (S7). Mirrors the front end's policy: a failed plugin
+    // enqueue is logged and the screen keeps rendering.
+    if let Err(error) = crate::plugin_assets::enqueue_editor_plugin_assets(ctx, admin) {
+        tracing::warn!(%error, "Could not enqueue the plugin assets in the block editor");
+    }
+    Ok(())
 }
 
 fn global_styles_variables_cached(ctx: &mut Ctx) -> Result<String> {

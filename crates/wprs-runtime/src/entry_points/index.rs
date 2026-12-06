@@ -686,6 +686,16 @@ pub(crate) fn serve(
         },
     )
     .map_err(|e| e.to_string())?;
+    // A plugin's request/parse_request callback may have asked for a redirect:
+    // answer it before the main query runs. An unusable Location is dropped and
+    // the request continues.
+    if let Some((location, status)) = wprs_theme::ThemeContext::take_pending_redirect(ctx)
+        && let Some(response) =
+            wprs_theme::redirect_response_with_status(ctx, None, &location, status)
+                .map_err(|error| error.to_string())?
+    {
+        return Ok(Some(response));
+    }
     if get
         .get(&wprs_php::Key::from_bytes(b"preview_id".to_vec()))
         .is_some()

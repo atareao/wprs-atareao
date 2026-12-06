@@ -18,6 +18,7 @@ use std::sync::{Arc, RwLock};
 use wprs_hooks::HookContext;
 use wprs_options::{OptionsContext, OptionsWriteContext};
 use wprs_php::{Key, PhpArray, Value};
+use wprs_query::rewrite_functions::RewriteExtras;
 
 /// Metadata for a plugin-registered top-level `wp-admin` menu page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,49 @@ impl AdminPageRequest {
     pub fn is_post(&self) -> bool {
         self.method.eq_ignore_ascii_case("POST")
     }
+}
+
+/// Petición HTTP actual expuesta a los plugins (método, query y cuerpo
+/// form-encoded). Es una vista de solo lectura; no incluye cabeceras ni el
+/// cuerpo crudo.
+#[derive(Debug, Clone, Default)]
+pub struct HostRequest {
+    pub method: String,
+    pub query: PhpArray,
+    pub post: PhpArray,
+}
+
+impl HostRequest {
+    /// `$_POST[name]` como UTF-8. Valores no escalares o ausentes → `None`.
+    pub fn post_param(&self, name: &str) -> Option<String> {
+        php_array_str(&self.post, name)
+    }
+
+    /// `$_REQUEST[name]` con orden "GP": POST primero, query como fallback.
+    pub fn param(&self, name: &str) -> Option<String> {
+        self.post_param(name)
+            .or_else(|| php_array_str(&self.query, name))
+    }
+
+    /// `true` si `method` es `"POST"` (comparación case-insensitive).
+    pub fn is_post(&self) -> bool {
+        self.method.eq_ignore_ascii_case("POST")
+    }
+}
+
+/// Respuesta que un plugin encola para terminar la petición actual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostResponse {
+    /// HTML con `Content-Type: text/html; charset={blog_charset}`.
+    Html { status: u16, body: String },
+    /// Cuerpo binario con `Content-Type` explícito (p. ej. `application/json`).
+    Bytes {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    /// Redirección 3xx con cabecera `Location`.
+    Redirect { status: u16, location: String },
 }
 
 /// Response returned by a plugin admin page handler.
@@ -421,9 +465,32 @@ pub struct HostAttachmentInfo {
 pub struct HostPostSummary {
     pub id: i64,
     pub title: String,
+    /// Post slug (`post_name`), e.g. `linux-basico`.
+    pub slug: String,
     pub url: String,
     pub post_type: String,
     pub status: String,
+}
+
+/// Filter for [`PluginHost::host_query_posts`].
+///
+/// `limit` of `0` means one post. Unset fields are ignored, so a query with
+/// only `post_type` lists that type's published posts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostPostQuery {
+    pub post_type: String,
+    pub slug: Option<String>,
+    pub meta_key: Option<String>,
+    pub meta_value: Option<String>,
+    pub post_parent: Option<i64>,
+    /// Number of posts to return. `0` is treated as `1`.
+    pub limit: usize,
+    /// Comma-separated `post_status` list. `None` means `"publish"`.
+    pub post_status: Option<String>,
+    /// `WP_Query` `orderby`. `None` means `"menu_order ID"`.
+    pub orderby: Option<String>,
+    /// `WP_Query` `order` (`"ASC"`/`"DESC"`). `None` means `"ASC"`.
+    pub order: Option<String>,
 }
 
 /// Standard host capability surface implemented by the WPRS runtime
@@ -468,6 +535,26 @@ pub trait PluginHost:
     fn host_list_posts(&mut self, _limit: usize) -> Vec<HostPostSummary> {
         Vec::new()
     }
+    /// End the request with `status` (300..=399) redirecting to `url`.
+    ///
+    /// An empty `url` or an out-of-range `status` is a no-op. If a redirect is
+    /// already pending, the first call wins.
+    fn host_redirect(&mut self, _url: &str, _status: u16) {}
+    /// Petición HTTP actual. Default: vacía y sin método (`method: ""`, sin
+    /// query ni post), para que los contextos de test y mocks existentes
+    /// compilen sin cambios.
+    fn host_request(&mut self) -> HostRequest {
+        HostRequest::default()
+    }
+    /// Encola `response` como respuesta final de la petición actual.
+    ///
+    /// La primera llamada válida gana; las siguientes se ignoran. No termina la
+    /// ejecución por sí misma: el despachador de `admin_post` consume la cola.
+    fn host_set_response(&mut self, _response: HostResponse) {}
+    /// Published posts matching the filter, each with its permalink.
+    fn host_query_posts(&mut self, _query: &HostPostQuery) -> Vec<HostPostSummary> {
+        Vec::new()
+    }
     fn host_theme_json_dirs(&mut self) -> Vec<PathBuf> {
         Vec::new()
     }
@@ -482,6 +569,9 @@ pub struct ExtensionRegistry<C> {
     pub rest_post_fields: Vec<RestPostFieldRegistration<C>>,
     pub security_policy: Option<SecurityPolicy>,
     pub security_gate: Option<Arc<dyn SecurityGate>>,
+    pub rewrite_extras: RewriteExtras,
+    /// Public query vars plugins asked `parse_request` to keep.
+    pub query_vars: Vec<String>,
 }
 
 impl<C> Default for ExtensionRegistry<C> {
@@ -512,6 +602,8 @@ impl<C> ExtensionRegistry<C> {
             rest_post_fields: Vec::new(),
             security_policy: None,
             security_gate: None,
+            rewrite_extras: RewriteExtras::default(),
+            query_vars: Vec::new(),
         }
     }
 
@@ -523,6 +615,13 @@ impl<C> ExtensionRegistry<C> {
             && self.rest_post_fields.is_empty()
             && self.security_policy.is_none()
             && self.security_gate.is_none()
+            && self.rewrite_extras.extra_rules.is_empty()
+            && self.rewrite_extras.extra_rules_top.is_empty()
+            && self.rewrite_extras.non_wp_rules.is_empty()
+            && self.rewrite_extras.endpoints.is_empty()
+            && self.rewrite_extras.permastructs.is_empty()
+            && self.rewrite_extras.tags.is_empty()
+            && self.query_vars.is_empty()
     }
 
     pub fn register_admin_page(&mut self, reg: AdminPageRegistration<C>) {
@@ -610,6 +709,18 @@ impl<C> ExtensionRegistry<C> {
             .cloned()
             .collect()
     }
+
+    /// Register a public query var, ignoring duplicates.
+    pub fn register_query_var(&mut self, var: &str) {
+        if !self.query_vars.iter().any(|v| v == var) {
+            self.query_vars.push(var.to_string());
+        }
+    }
+
+    /// Public query vars registered by plugins.
+    pub fn query_vars(&self) -> &[String] {
+        &self.query_vars
+    }
 }
 
 /// Context capability implemented by hosts that support `wprs-sdk` plugin extensions.
@@ -621,6 +732,37 @@ pub trait ExtensionContext: Sized {
     /// so `shortcode_tags()`, `wptexturize()`, `shortcode_unautop()`, and
     /// `do_shortcode()` recognize it.
     fn on_register_shortcode(&mut self, _tag: &str) {}
+
+    /// Access the rewrite extras for registering custom rewrite rules, tags, and permastructs.
+    fn rewrite_extras(&mut self) -> &mut RewriteExtras {
+        &mut self.extensions().rewrite_extras
+    }
+
+    /// Register a custom rewrite rule (`add_rewrite_rule`).
+    fn register_rewrite_rule(&mut self, regex: &str, query: &str, after: &str) {
+        add_rewrite_rule(self, regex, query, after);
+    }
+
+    /// Register a custom rewrite tag (`add_rewrite_tag`).
+    fn register_rewrite_tag(&mut self, tag: &str, regex: &str, query: &str) {
+        add_rewrite_tag(self, tag, regex, query);
+    }
+
+    /// Register a custom permastruct (`add_permastruct`).
+    fn register_permastruct(
+        &mut self,
+        name: &str,
+        structure: &str,
+        with_front: bool,
+        ep_mask: u32,
+    ) {
+        add_permastruct(self, name, structure, with_front, ep_mask);
+    }
+
+    /// Register a public query var so `parse_request` keeps it.
+    fn register_query_var(&mut self, var: &str) {
+        self.extensions().register_query_var(var);
+    }
 }
 
 /// Register a top-level `wp-admin` page (`/wp-admin/admin.php?page=<slug>`).
@@ -671,6 +813,43 @@ pub fn set_security_gate<C: ExtensionContext>(cx: &mut C, gate: Arc<dyn Security
     cx.extensions().security_gate = Some(gate);
 }
 
+/// Register a custom rewrite rule (`add_rewrite_rule`).
+/// The `after` parameter must be "top" or "bottom" (default: "bottom").
+pub fn add_rewrite_rule<C: ExtensionContext>(cx: &mut C, regex: &str, query: &str, after: &str) {
+    if regex.is_empty() || query.is_empty() {
+        return;
+    }
+    wprs_query::rewrite_functions::add_rewrite_rule(cx.rewrite_extras(), regex, query, after);
+}
+
+/// Register a custom rewrite tag (`add_rewrite_tag`).
+pub fn add_rewrite_tag<C: ExtensionContext>(cx: &mut C, tag: &str, regex: &str, query: &str) {
+    if tag.is_empty() || regex.is_empty() {
+        return;
+    }
+    wprs_query::rewrite_functions::add_rewrite_tag_extras(cx.rewrite_extras(), tag, regex, query);
+}
+
+/// Register a custom permastruct (`add_permastruct`).
+pub fn add_permastruct<C: ExtensionContext>(
+    cx: &mut C,
+    name: &str,
+    structure: &str,
+    with_front: bool,
+    ep_mask: u32,
+) {
+    if name.is_empty() || structure.is_empty() {
+        return;
+    }
+    wprs_query::rewrite_functions::add_permastruct_extras(
+        cx.rewrite_extras(),
+        name,
+        structure,
+        with_front,
+        ep_mask,
+    );
+}
+
 fn php_array_str(arr: &PhpArray, name: &str) -> Option<String> {
     match arr.get(&Key::from_bytes(name.as_bytes().to_vec())) {
         Some(Value::String(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
@@ -700,6 +879,64 @@ mod tests {
         fn on_register_shortcode(&mut self, tag: &str) {
             self.shortcode_tags.push(tag.to_owned());
         }
+    }
+
+    #[test]
+    fn host_request_reads_post_then_query() {
+        let mut post = PhpArray::new();
+        post.insert(
+            Key::from_bytes(b"name".to_vec()),
+            Value::String(b"Ana".to_vec()),
+        );
+        let mut query = PhpArray::new();
+        query.insert(
+            Key::from_bytes(b"email".to_vec()),
+            Value::String(b"ana@example.com".to_vec()),
+        );
+        // `$_REQUEST` uses request_order "GP": a POST value wins over a query
+        // value with the same name.
+        query.insert(
+            Key::from_bytes(b"name".to_vec()),
+            Value::String(b"Query".to_vec()),
+        );
+        let request = HostRequest {
+            method: "POST".into(),
+            query,
+            post,
+        };
+
+        assert!(request.is_post());
+        assert_eq!(request.post_param("name"), Some("Ana".into()));
+        assert_eq!(request.param("name"), Some("Ana".into()));
+        assert_eq!(request.param("email"), Some("ana@example.com".into()));
+        assert_eq!(request.post_param("email"), None);
+        assert_eq!(request.post_param("absent"), None);
+        assert_eq!(request.param("absent"), None);
+    }
+
+    #[test]
+    fn host_request_is_post_ignores_method_case() {
+        let request = HostRequest {
+            method: "post".into(),
+            ..Default::default()
+        };
+        assert!(request.is_post());
+        assert!(!HostRequest::default().is_post());
+    }
+
+    #[test]
+    fn host_request_post_param_skips_non_scalar_values() {
+        let mut post = PhpArray::new();
+        post.insert(
+            Key::from_bytes(b"list".to_vec()),
+            Value::Array(PhpArray::new()),
+        );
+        let request = HostRequest {
+            method: "POST".into(),
+            post,
+            ..Default::default()
+        };
+        assert_eq!(request.post_param("list"), None);
     }
 
     #[test]
@@ -795,5 +1032,200 @@ mod tests {
             (fields[0].get_callback)(&mut cx, 7, "post"),
             Some(Value::String(b"post:7".to_vec()))
         );
+    }
+
+    #[test]
+    fn extension_registry_rewrite_rule_registration() {
+        let mut cx = DummyCtx::default();
+        assert!(cx.extensions_ref().is_empty());
+
+        // Test register_rewrite_rule with "top" priority
+        add_rewrite_rule(
+            &mut cx,
+            r"^tutorial/([^/]+)/(\d+)/?$",
+            "index.php?capitulo=$matches[2]&tutorial_slug=$matches[1]",
+            "top",
+        );
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules_top.len(), 1);
+        assert_eq!(
+            extras.extra_rules_top[0],
+            (
+                r"^tutorial/([^/]+)/(\d+)/?$".to_string(),
+                "index.php?capitulo=$matches[2]&tutorial_slug=$matches[1]".to_string()
+            )
+        );
+
+        // Test register_rewrite_rule with "bottom" priority
+        add_rewrite_rule(
+            &mut cx,
+            r"^custom/(\d+)/?$",
+            "index.php?post_type=custom&id=$matches[1]",
+            "bottom",
+        );
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules.len(), 1);
+        assert_eq!(
+            extras.extra_rules[0],
+            (
+                r"^custom/(\d+)/?$".to_string(),
+                "index.php?post_type=custom&id=$matches[1]".to_string()
+            )
+        );
+
+        // Test external (non-WP) rule goes to non_wp_rules
+        add_rewrite_rule(
+            &mut cx,
+            r"^api/v1/(.+)/?$",
+            "https://api.example.com/v1/$matches[1]",
+            "bottom",
+        );
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.non_wp_rules.len(), 1);
+        assert_eq!(
+            extras.non_wp_rules[0],
+            (
+                r"^api/v1/(.+)/?$".to_string(),
+                "https://api.example.com/v1/$matches[1]".to_string()
+            )
+        );
+
+        // Test empty regex/query is no-op
+        add_rewrite_rule(&mut cx, "", "", "bottom");
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules.len(), 1); // unchanged
+
+        // Test duplicate regex overwrites (WordPress behavior)
+        add_rewrite_rule(
+            &mut cx,
+            r"^custom/(\d+)/?$",
+            "index.php?post_type=custom2&id=$matches[1]",
+            "bottom",
+        );
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules.len(), 1); // still 1
+        assert_eq!(
+            extras.extra_rules[0].1,
+            "index.php?post_type=custom2&id=$matches[1]"
+        );
+    }
+
+    #[test]
+    fn extension_registry_rewrite_tag_registration() {
+        let mut cx = DummyCtx::default();
+        assert!(cx.extensions_ref().is_empty());
+
+        // Test register_rewrite_tag stores a dedicated tag entry.
+        add_rewrite_tag(&mut cx, "%tutorial_slug%", "([^/]+)", "");
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.tags.len(), 1);
+        assert_eq!(extras.tags[0].0, "%tutorial_slug%");
+        assert_eq!(extras.tags[0].1, "([^/]+)");
+        assert_eq!(extras.tags[0].2, "tutorial_slug=");
+        assert!(extras.permastructs.is_empty());
+
+        // Test empty tag/regex is no-op
+        add_rewrite_tag(&mut cx, "", "", "");
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.tags.len(), 1); // unchanged
+
+        // Test invalid tag format (no %) is ignored
+        add_rewrite_tag(&mut cx, "invalid_tag", "([^/]+)", "");
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.tags.len(), 1); // unchanged
+    }
+
+    #[test]
+    fn extension_registry_permastruct_registration() {
+        let mut cx = DummyCtx::default();
+        assert!(cx.extensions_ref().is_empty());
+
+        // Test register_permastruct
+        add_permastruct(&mut cx, "mi_cpt", "micpt/%year%/%postname%", true, 1);
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.permastructs.len(), 1);
+        assert_eq!(extras.permastructs[0].0, "mi_cpt");
+        assert_eq!(extras.permastructs[0].1, "micpt/%year%/%postname%");
+        assert!(extras.permastructs[0].2); // with_front
+        assert_eq!(extras.permastructs[0].3, 1); // ep_mask
+
+        // Test empty name/structure is no-op
+        add_permastruct(&mut cx, "", "", false, 0);
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.permastructs.len(), 1); // unchanged
+    }
+
+    #[test]
+    fn extension_registry_multiple_plugins_no_collision() {
+        let mut cx = DummyCtx::default();
+
+        // Plugin A registers rule
+        add_rewrite_rule(
+            &mut cx,
+            r"^foo/(\d+)/?$",
+            "index.php?post_type=foo&id=$matches[1]",
+            "bottom",
+        );
+
+        // Plugin B registers rule
+        add_rewrite_rule(
+            &mut cx,
+            r"^bar/(\d+)/?$",
+            "index.php?post_type=bar&id=$matches[1]",
+            "bottom",
+        );
+
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules.len(), 2);
+
+        // Both rules should be present
+        let rules: Vec<_> = extras.extra_rules.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(rules.contains(&r"^foo/(\d+)/?$"));
+        assert!(rules.contains(&r"^bar/(\d+)/?$"));
+    }
+
+    #[test]
+    fn extension_registry_top_vs_bottom_priority() {
+        let mut cx = DummyCtx::default();
+
+        // Core-like rule (bottom)
+        add_rewrite_rule(
+            &mut cx,
+            r"^(.+?)/?$",
+            "index.php?pagename=$matches[1]",
+            "bottom",
+        );
+
+        // Plugin rule with top priority
+        add_rewrite_rule(
+            &mut cx,
+            r"^custom/(\d+)/?$",
+            "index.php?post_type=custom&id=$matches[1]",
+            "top",
+        );
+
+        let extras = &cx.extensions_ref().rewrite_extras;
+        assert_eq!(extras.extra_rules.len(), 1); // core rule
+        assert_eq!(extras.extra_rules_top.len(), 1); // plugin rule
+
+        assert_eq!(extras.extra_rules[0].0, r"^(.+?)/?$");
+        assert_eq!(extras.extra_rules_top[0].0, r"^custom/(\d+)/?$");
+    }
+
+    #[test]
+    fn extension_registry_registers_query_vars_without_duplicates() {
+        let mut cx = DummyCtx::default();
+        assert!(cx.extensions_ref().is_empty());
+
+        cx.register_query_var("video_time");
+        cx.register_query_var("tutorial_slug");
+        // Duplicate registration is ignored.
+        cx.register_query_var("video_time");
+
+        assert_eq!(
+            cx.extensions_ref().query_vars(),
+            &["video_time".to_string(), "tutorial_slug".to_string()]
+        );
+        assert!(!cx.extensions_ref().is_empty());
     }
 }

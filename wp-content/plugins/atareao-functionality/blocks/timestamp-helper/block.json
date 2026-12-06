@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "atareao/timestamp-helper",
+  "title": "Timestamp Helper",
+  "category": "tools",
+  "icon": "calendar-alt",
+  "supports": { "html": false },
+  "attributes": {
+    "timestamp": { "type": "number", "default": 0 },
+    "format": {
+      "type": "string",
+      "enum": ["iso", "rfc2822", "unix", "human"],
+      "default": "human"
+    },
+    "timezone": { "type": "string", "default": "UTC" }
+  },
+  "editorScript": "file:./index.js",
+  "editorStyle": "file:./editor.css",
+  "style": "file:./style.css"
+}

@@ -1,6 +1,74 @@
 {
     "reference_version": "7.1.4",
     "themes": {
+        "atareao-theme": [
+            {
+                "file": "contact-form.html",
+                "pattern": {
+                    "title": "Contact Form",
+                    "slug": "atareao-theme/contact-form",
+                    "categories": [
+                        "call-to-action"
+                    ],
+                    "name": "atareao-theme/contact-form"
+                }
+            },
+            {
+                "file": "hero-section.html",
+                "pattern": {
+                    "title": "Hero Section",
+                    "slug": "atareao-theme/hero-section",
+                    "categories": [
+                        "banner"
+                    ],
+                    "name": "atareao-theme/hero-section"
+                }
+            },
+            {
+                "file": "podcast-player.html",
+                "pattern": {
+                    "title": "Podcast Player",
+                    "slug": "atareao-theme/podcast-player",
+                    "categories": [
+                        "featured"
+                    ],
+                    "name": "atareao-theme/podcast-player"
+                }
+            },
+            {
+                "file": "post-grid.html",
+                "pattern": {
+                    "title": "Post Grid",
+                    "slug": "atareao-theme/post-grid",
+                    "categories": [
+                        "posts"
+                    ],
+                    "name": "atareao-theme/post-grid"
+                }
+            },
+            {
+                "file": "software-card.html",
+                "pattern": {
+                    "title": "Software Card",
+                    "slug": "atareao-theme/software-card",
+                    "categories": [
+                        "featured"
+                    ],
+                    "name": "atareao-theme/software-card"
+                }
+            },
+            {
+                "file": "tutorial-nav.html",
+                "pattern": {
+                    "title": "Tutorial Navigation",
+                    "slug": "atareao-theme/tutorial-nav",
+                    "categories": [
+                        "featured"
+                    ],
+                    "name": "atareao-theme/tutorial-nav"
+                }
+            }
+        ],
         "twentytwentyfive": [
             {
                 "file": "banner-about-book.php",

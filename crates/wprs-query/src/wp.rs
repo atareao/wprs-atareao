@@ -1,6 +1,6 @@
 //! wp-includes/class-wp.php::parse_request, query_posts and handle_404 for a
-//! plain-permalink site. Rewrite-rule matching is not ported: a configured
-//! permalink structure is an explicit error.
+//! single site. Rewrite-rule matching (`match_rewrite`) is ported, including
+//! plugin rules merged on top of the option-derived base.
 use crate::rewrite::{Rewrite, match_rule, wp_rewrite_rules};
 use crate::wp_query::{WpQuery, post_field, queried_term_exists};
 use crate::{QueryContext, QueryError, empty, get, int, key, php_string, text};
@@ -143,9 +143,45 @@ impl Wp {
         }
         self.query_vars = PhpArray::new();
         let (perma_query_vars, mut error, unset_get_error) = self.match_rewrite(ctx, request)?;
+        // `register_post_type()` runs `$wp->add_query_var( $args->query_var )`,
+        // so a post type's `query_var` is public without any plugin help. A var
+        // that collides with a built-in (`?name=`, `?p=`, `?post_type=` ...)
+        // keeps its built-in meaning: it is not remapped to `post_type` + `name`
+        // below, which would hijack the request. WordPress does not check this;
+        // WPRS prefers `?name=x` to stay `name=x`.
+        let post_type_vars: Vec<(&str, &str)> = registry::all_post_types()
+            .filter(|t| registry::is_post_type_viewable(t))
+            .filter_map(|t| t.query_var.map(|v| (v, t.name)))
+            .filter(|(var, _)| !PUBLIC_QUERY_VARS.contains(var))
+            .collect();
+        // Seed the list the `query_vars` filter sees with the plugin vars and
+        // the post type vars, so a plugin can inspect or drop the complete set,
+        // as in WordPress where `add_query_var()` runs during registration.
+        let mut names: Vec<Vec<u8>> = PUBLIC_QUERY_VARS
+            .iter()
+            .map(|name| name.as_bytes().to_vec())
+            .collect();
+        // `plugin_query_vars()` borrows `ctx`; copy before the filter's
+        // mutable borrow.
+        let plugin_vars: Vec<Vec<u8>> = ctx
+            .plugin_query_vars()
+            .iter()
+            .map(|var| var.as_bytes().to_vec())
+            .collect();
+        for var in &plugin_vars {
+            if !names.contains(var) {
+                names.push(var.clone());
+            }
+        }
+        for (var, _) in &post_type_vars {
+            let bytes = var.as_bytes();
+            if !names.iter().any(|name| name.as_slice() == bytes) {
+                names.push(bytes.to_vec());
+            }
+        }
         let mut list = PhpArray::new();
-        for (i, name) in PUBLIC_QUERY_VARS.iter().enumerate() {
-            list.insert(Key::Int(i as i64), text(name.as_bytes()));
+        for (i, name) in names.iter().enumerate() {
+            list.insert(Key::Int(i as i64), text(name.as_slice()));
         }
         let public: Vec<Vec<u8>> = match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
             Value::Array(list) => list
@@ -161,11 +197,6 @@ impl Wp {
                 ));
             }
         };
-        let post_type_vars: Vec<(&str, &str)> = registry::POST_TYPES
-            .iter()
-            .filter(|t| registry::is_post_type_viewable(t))
-            .filter_map(|t| t.query_var.map(|v| (v, t.name)))
-            .collect();
         for var in &public {
             let name = Key::from_bytes(var.clone());
             // match_rewrite unset( $_GET['error'] ) for a matched rule or an
@@ -212,7 +243,7 @@ impl Wp {
                 self.query_vars.insert(key("name"), value);
             }
         }
-        for t in registry::TAXONOMIES {
+        for t in registry::all_taxonomies() {
             if let Some(var) = t.query_var
                 && let Some(value) = self.query_vars.get(&key(var)).cloned()
             {
@@ -231,10 +262,7 @@ impl Wp {
                 }
             }
         }
-        for t in registry::TAXONOMIES
-            .iter()
-            .filter(|t| !t.publicly_queryable)
-        {
+        for t in registry::all_taxonomies().filter(|t| !t.publicly_queryable) {
             if matches!(self.query_vars.get(&key("taxonomy")), Some(Value::String(s)) if s == t.name.as_bytes())
             {
                 self.query_vars.remove(&key("taxonomy"));
@@ -242,8 +270,7 @@ impl Wp {
             }
         }
         if let Some(post_type) = self.query_vars.get(&key("post_type")).cloned() {
-            let queryable: Vec<&str> = registry::POST_TYPES
-                .iter()
+            let queryable: Vec<&str> = registry::all_post_types()
                 .filter(|t| t.publicly_queryable)
                 .map(|t| t.name)
                 .collect();
@@ -889,10 +916,7 @@ pub fn url_to_postid_rewrite<C: QueryContext>(
                 && PUBLIC_QUERY_VARS.contains(&k_str)
             {
                 vars.insert(k.clone(), v.clone());
-                if let Some(pt) = registry::POST_TYPES
-                    .iter()
-                    .find(|t| t.query_var == Some(k_str))
-                {
+                if let Some(pt) = registry::all_post_types().find(|t| t.query_var == Some(k_str)) {
                     vars.insert(key("post_type"), text(pt.name.as_bytes()));
                     vars.insert(key("name"), v.clone());
                 }

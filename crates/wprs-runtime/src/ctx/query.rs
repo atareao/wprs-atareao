@@ -4,6 +4,14 @@ impl wprs_query::QueryContext for Ctx {
     fn rewrite_cache(&mut self) -> Option<&mut wprs_query::rewrite::RewriteCache> {
         Some(&mut self.rewrite_cache)
     }
+    fn plugin_rewrite_extras(
+        &mut self,
+    ) -> Option<&mut wprs_query::rewrite_functions::RewriteExtras> {
+        Some(&mut self.plugin_extensions.rewrite_extras)
+    }
+    fn plugin_query_vars(&self) -> &[String] {
+        self.plugin_extensions.query_vars()
+    }
     fn query_column(&mut self, sql: &str) -> Result<Vec<Vec<u8>>, wprs_query::QueryError> {
         let sql_mask = if !self.connection.is_dirty_session() && self.cache.shared_active() {
             wprs_cache::SqlDepMask::from_readonly_select(sql)
