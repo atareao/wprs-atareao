@@ -51,7 +51,7 @@ flowchart LR
 
 ## 🛡️ Seguridad
 *   **SSRF:** Implementado mediante `normalize_host` y `is_internal_host` (RFC1918, RFC6598, link-local, etc.). La defensa en profundidad es `wp_safe_remote_get` (resuelve DNS y filtra rangos).
-*   **Allowlist:** Construida **solo** desde `atareao_opengist_server` y `atareao_opengist_allowed_hosts`. El atributo `server` solo es honrado si ya está pre-aprobado.
+*   **Allowlist:** Construida **solo** desde `atareao_opengist_server` y `atareao_opengist_allowed_hosts`. El atributo `server` solo es honrado si ya está en la lista de opciones.
 *   **Límites:** Timeout de 10s, redirección deshabilitada (`redirection: Some(0)`), límite de respuesta de 2 MiB.
 *   **XSS:** Contenido raw está escapado a entidades HTML (`<`, `>`, `&`, `"`, `'`) antes del render.
 *   **Trampa Operativa:** Un host permitido en un puerto distinto de 80/443/8080 puede ser rechazado por `wp_http_validate_url` y caer siempre a embed.
@@ -65,16 +65,18 @@ flowchart LR
 *   **Cliente HTTP:** Se usa el cliente HTTP del workspace (`WpGistFetcher` sobre `wp_safe_remote_get`) en lugar de `reqwest` (motivo: el runtime ya expone `wp_safe_remote_get` con validación SSRF y `pre_http_request` testeable).
 *   **Allowlist:** No hay auto-aprobación del atributo `server`; solo se honra si ya está en la lista de opciones.
 *   **Puertos:** Coincidencia exacta de puerto.
-*   **UI:** Uso de `id="atareao-opengist-<n>"` (contador atómico) y `onclick` inline (paridad legacy, inerte bajo CSP estricta sin `unsafe-inline`).
+*   **UI:** El toggle se delega en `view.js` (usando `closest` y `data-filename`), eliminando el uso de `onclick` inline (cumpliendo con CSP estricta).
 
 ## ⏭️ Follow-ups (Deuda)
-*   **Assets del Editor:** Faltan `assets/blocks/opengist/{block.json,index.js,style.css}` en el plugin Rust. El bloque no es insertable en el editor ni aplica highlight.js en cliente (T3.5–T3.7).
 *   **i18n:** Las etiquetas `Expand`/`Collapse` son fijas en inglés (legacy las traducía con `__()`).
-*   **CSP:** Migrar el toggle a JS delegado en lugar de `onclick` inline.
+*   **Estilo de Bloque:** Pendiente la implementación del estilo de bloque de extensión y `sync_block_styles`.
+*   **Encolado en Temas:** Pendiente el encolado de assets del plugin en temas de bloque (`assets_on_demand` aún no lo soporta).
+*   **EditorScript:** Pendiente el encolado de `editorScript` registrados (solo en `enqueue_block_editor_assets` para admin).
+*   **i18n Expand/Collapse:** Pendiente la internacionalización de las etiquetas de expansión/colapso.
 *   **Contexto:** Evaluar separar `AtareaoHttpContext` si aparecen hosts sin HTTP.
-*   **Truncado silencioso:** limit_response_size recorta a 2 MiB sin devolver error ni marcador; un fichero mayor se renderiza truncado sin aviso.
-*   **DNS rebinding:** la allowlist valida el host lógico de la URL, no la IP finalmente resuelta; la barrera de red es wp_safe_remote_get → wp_http_validate_url, que resuelve DNS y filtra rangos restringidos.
-*   **Rangos IPv6 exóticos:** is_internal_host no cubre 100::/64 (discard), ni ORCHID 2001:10::/28 / 2001:20::/28; no son alcanzables por DNS público normal.
+*   **Truncado silencioso:** `limit_response_size` recorta a 2 MiB sin devolver error ni marcador; un fichero mayor se renderiza truncado sin aviso.
+*   **DNS rebinding:** La allowlist valida el host lógico de la URL, no la IP finalmente resuelta; la barrera de red es `wp_safe_remote_get` → `wp_http_validate_url`, que resuelve DNS y filtra rangos restringidos.
+*   **Rangos IPv6 exóticos:** `is_internal_host` no cubre 100::/64 (discard), ni ORCHID 2001:10::/28 / 2001:20::/28; no son alcanzables por DNS público normal.
 
 ## 📝 Resumen
 Este cambio migra la funcionalidad OpenGist a Rust, reforzando la seguridad (SSRF, allowlist estricta) y la robustez (cliente HTTP del workspace, fallbacks definidos).

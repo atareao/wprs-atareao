@@ -126,9 +126,9 @@ Spec: `specs/wprs-sdk-content-registry/spec.md`
 - [ ] **T3.4** Test: editor shows picker, frontend renders `<audio>` with correct src
 
 ### 3.2 OpenGist Block
-- [ ] **T3.5** `blocks/opengist/block.json` + `index.js` + `style.css`
-- [ ] **T3.6** Client-side render: fetch gist + highlight.js
-- [ ] **T3.7** Test: gistId + filename → renders code block
+- [x] **T3.5** `blocks/opengist/block.json` + `index.js` + `style.css`
+- [x] **T3.6** Client-side render: fetch gist + highlight.js
+- [x] **T3.7** Test: gistId + filename → renders code block
 
 ### 3.3 Crontab Helper Block
 - [ ] **T3.8** `blocks/crontab-helper/block.json` + `index.js` (cronstrue) + `editor.css` + `style.css`

@@ -4,7 +4,7 @@
 //! `wprs-runtime` so they compile in parallel with `wprs-cli`, `wprs-xmlrpc`,
 //! plugins, and themes.
 
-pub use wprs_runtime::{Ctx, comment_post, config, login, wxr};
+pub use wprs_runtime::{Ctx, comment_post, config, login, plugin_assets, wxr};
 
 mod screens;
 

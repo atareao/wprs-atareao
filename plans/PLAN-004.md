@@ -68,17 +68,18 @@ Motivo: el PR A es un cambio de core con su propio riesgo de arranque; el PR B e
 A6 completado: commit `3a14b50`, push y PR https://github.com/atareao/wprs-atareao/pull/15 a `development`. `@rust-reviewer` dio APTO tras dos rondas.
 
 ### PR B — `feature/atareao-opengist-assets`
-- [ ] **B1 (RED)** Tests de `Plugin::assets()`: default vacío, `AssetScope` Front/Editor/Both, `for_block` filtra por `<!-- wp:atareao/opengist`, URL compuesta, handles/deps, sin duplicados.
-- [ ] **B2 (GREEN)** Implementar E2 y cablear `wp_enqueue_scripts` + `enqueue_block_editor_assets`.
-- [ ] **B3 (RED)** Tests de assets del plugin: existen los 5 ficheros; `block.json` parsea, `name`/`apiVersion`/atributos coinciden con `OpengistAttributes`; `index.js` llama a `registerBlockType('atareao/opengist'`; ningún asset contiene `onclick=`; `style.css` define `.atareao-opengist-code-container`.
-- [ ] **B4 (GREEN)** Crear assets (port del legacy) + `blocks()`/`assets()` en el plugin.
-- [ ] **B5** Test de ruta estática con el harness `serve()` de `wprs-runtime/src/server/assets.rs`: 200 + MIME para `block.json`/`index.js`/`style.css`/`view.js`.
-- [ ] **B6 (RED)** `data-filename` en el render; **(GREEN)** añadirlo.
-- [ ] **B7 (RED+GREEN)** `view.js`: delegación de expand/collapse sin `onclick`, highlight por extensión con fallback, idempotencia.
-- [ ] **B8** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
-- [ ] **B9** `@rust-reviewer`; corregir.
-- [ ] **B10** `docs/opengist-block.md` + `docs/blocks-extension-registry.md`; marcar T3.5–T3.7 en `tasks.md`.
-- [ ] **B11** PR B a `development` (base A), referencia #13.
+Estado: B1–B11 completados (PR B abierto como #16).
+- [x] **B1 (RED)** Tests de `Plugin::assets()`: default vacío, `AssetScope` Front/Editor/Both, `for_block` filtra por `<!-- wp:atareao/opengist`, URL compuesta, handles/deps, sin duplicados.
+- [x] **B2 (GREEN)** Implementar E2 y cablear `wp_enqueue_scripts` + `enqueue_block_editor_assets`.
+- [x] **B3 (RED)** Tests de assets del plugin: existen los 5 ficheros; `block.json` parsea, `name`/`apiVersion`/atributos coinciden con `OpengistAttributes`; `index.js` llama a `registerBlockType('atareao/opengist'`; ningún asset contiene `onclick=`; `style.css` define `.atareao-opengist-code-container`.
+- [x] **B4 (GREEN)** Crear assets (port del legacy) + `blocks()`/`assets()` en el plugin.
+- [x] **B5** Test de ruta estática con el harness `serve()` de `wprs-runtime/src/server/assets.rs`: 200 + MIME para `block.json`/`index.js`/`style.css`/`view.js`.
+- [x] **B6 (RED)** `data-filename` en el render; **(GREEN)** añadirlo.
+- [x] **B7 (RED+GREEN)** `view.js`: delegación de expand/collapse sin `onclick`, highlight por extensión con fallback, idempotencia.
+- [x] **B8** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- [x] **B9** `@rust-reviewer`; corregir.
+- [x] **B10** `docs/opengist-block.md` + `docs/blocks-extension-registry.md`; marcar T3.5–T3.7 en `tasks.md`.
+- [x] **B11** PR B a `development` (base A), referencia #13.
 
 ## 6. Riesgos
 

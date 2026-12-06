@@ -137,6 +137,65 @@ pub trait Plugin<C>: Send + Sync {
     fn blocks(&self) -> Vec<BlockDef> {
         Vec::new()
     }
+
+    /// Script and style assets this plugin contributes. Default: none.
+    fn assets(&self) -> Vec<Asset> {
+        Vec::new()
+    }
+}
+
+/// Where an asset is enqueued: the public front end, the block editor, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetScope {
+    /// Enqueued only on public front-end requests (`wp_enqueue_scripts`).
+    Front,
+    /// Enqueued only in the block editor (`enqueue_block_editor_assets`).
+    Editor,
+    /// Enqueued on both the front end and the block editor.
+    Both,
+}
+
+/// A JavaScript asset a plugin can enqueue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptAsset {
+    /// WordPress script handle (unique per plugin).
+    pub handle: &'static str,
+    /// Path relative to the plugin directory; published under
+    /// `/wp-content/plugins/<slug>/<src>`.
+    pub src: &'static str,
+    /// Handles this script depends on.
+    pub deps: &'static [&'static str],
+    /// Whether to print the script in the document footer.
+    pub in_footer: bool,
+    /// Front end, editor, or both.
+    pub scope: AssetScope,
+    /// With `Some(block)`, only enqueued when the queried post content contains
+    /// `<!-- wp:<block>`.
+    pub for_block: Option<&'static str>,
+}
+
+/// A stylesheet asset a plugin can enqueue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleAsset {
+    /// WordPress style handle (unique per plugin).
+    pub handle: &'static str,
+    /// Path relative to the plugin directory; published under
+    /// `/wp-content/plugins/<slug>/<src>`.
+    pub src: &'static str,
+    /// Handles this style depends on.
+    pub deps: &'static [&'static str],
+    /// Front end, editor, or both.
+    pub scope: AssetScope,
+    /// With `Some(block)`, only enqueued when the queried post content contains
+    /// `<!-- wp:<block>`.
+    pub for_block: Option<&'static str>,
+}
+
+/// Either a script or a style asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asset {
+    Script(ScriptAsset),
+    Style(StyleAsset),
 }
 
 /// Errors produced by plugin registration, version validation, or isolated execution.
@@ -865,6 +924,262 @@ mod content_defs_tests {
                         && message.contains("boom inside plugin blocks")
             ),
             "unexpected error: {error:?}"
+        );
+    }
+}
+
+// Reusable asset-enqueueing helpers for the declarative `Plugin::assets()` surface.
+// Kept `pub` so the runtime/admin wiring (B2b) can share the exact same rules.
+
+/// Whether an asset with `scope` is enqueued for the current request.
+///
+/// `Front` assets load only on public front-end requests, `Editor` assets only in
+/// the block editor, and `Both` assets in either context.
+pub fn scope_matches(scope: AssetScope, is_editor: bool) -> bool {
+    match scope {
+        AssetScope::Front => !is_editor,
+        AssetScope::Editor => is_editor,
+        AssetScope::Both => true,
+    }
+}
+
+/// Whether an asset gated by `for_block` applies to `post_content`.
+///
+/// An asset with no `for_block` is always eligible; otherwise it is eligible only
+/// when the content contains a `<!-- wp:<block>` marker with a boundary right
+/// after the block name (whitespace, `{`, `/`, `>` or end of input). A prefix
+/// such as `atareao/open` therefore does not match `atareao/opengist`.
+pub fn block_required_matches(for_block: Option<&str>, post_content: &str) -> bool {
+    const MARKER: &str = "<!-- wp:";
+    let Some(block) = for_block else {
+        return true;
+    };
+    let bytes = post_content.as_bytes();
+    let block = block.as_bytes();
+    let mut from = 0;
+    while let Some(offset) = post_content[from..].find(MARKER) {
+        let name_start = from + offset + MARKER.len();
+        let name_end = name_start + block.len();
+        if bytes.get(name_start..name_end) == Some(block) {
+            match bytes.get(name_end) {
+                None => return true,
+                Some(&byte) if byte.is_ascii_whitespace() || matches!(byte, b'{' | b'/' | b'>') => {
+                    return true;
+                }
+                Some(_) => {}
+            }
+        }
+        from = name_start;
+    }
+    false
+}
+
+/// Absolute published URL for a plugin asset.
+///
+/// Joins `site_url`, the plugin `slug`, and the asset `src` under
+/// `/wp-content/plugins/`, normalising surrounding slashes, dropping `.`
+/// segments and resolving `..` without ever escaping the plugin directory, so
+/// the URL never leaks a disk-absolute path or traverses into another plugin.
+pub fn asset_url(site_url: &str, slug: &str, src: &str) -> String {
+    let site_url = site_url.trim_end_matches('/');
+    let slug: Vec<&str> = slug
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
+        .collect();
+    let mut normalized: Vec<&str> = Vec::new();
+    for segment in src.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                normalized.pop();
+            }
+            segment => normalized.push(segment),
+        }
+    }
+    let src = normalized.join("/");
+    format!("{site_url}/wp-content/plugins/{}/{src}", slug.join("/"))
+}
+
+/// Handles with duplicates removed, preserving first-seen order.
+pub fn dedup_handles(handles: &[&str]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if seen.insert(*handle) {
+            unique.push((*handle).to_owned());
+        }
+    }
+    unique
+}
+
+// B1 contract tests for the declarative asset-enqueueing surface.
+#[cfg(test)]
+mod opengist_asset_tests {
+    use super::*;
+
+    /// Minimal plugin used to exercise the default `assets()` implementation.
+    struct NoAssetsPlugin {
+        meta: PluginMeta,
+    }
+
+    impl NoAssetsPlugin {
+        fn new() -> Self {
+            Self {
+                meta: PluginMeta::new("no-assets", "no-assets/no-assets.php", "1.0.0"),
+            }
+        }
+    }
+
+    impl Plugin<()> for NoAssetsPlugin {
+        fn meta(&self) -> PluginMeta {
+            self.meta.clone()
+        }
+
+        fn load(&self, _cx: &mut ()) {}
+    }
+
+    #[test]
+    fn assets_default_is_empty() {
+        let plugin = NoAssetsPlugin::new();
+        assert!(
+            plugin.assets().is_empty(),
+            "a plugin that declares no assets must return an empty Vec"
+        );
+    }
+
+    #[test]
+    fn front_scope_is_not_enqueued_in_editor() {
+        assert!(
+            !scope_matches(AssetScope::Front, true),
+            "Front-scoped assets must not load in the block editor"
+        );
+    }
+
+    #[test]
+    fn editor_scope_is_not_enqueued_on_front() {
+        assert!(
+            !scope_matches(AssetScope::Editor, false),
+            "Editor-scoped assets must not load on the public front end"
+        );
+    }
+
+    #[test]
+    fn both_scope_is_enqueued_in_both_contexts() {
+        assert!(
+            scope_matches(AssetScope::Both, false),
+            "Both-scoped assets must load on the public front end"
+        );
+        assert!(
+            scope_matches(AssetScope::Both, true),
+            "Both-scoped assets must load in the block editor"
+        );
+    }
+
+    #[test]
+    fn for_block_matches_when_comment_present() {
+        let content = "<!-- wp:atareao/opengist {\"gist\":\"abc\"} /-->";
+        assert!(
+            block_required_matches(Some("atareao/opengist"), content),
+            "for_block must match when the post content contains `<!-- wp:<block>`"
+        );
+    }
+
+    #[test]
+    fn for_block_misses_when_comment_absent() {
+        let content = "<!-- wp:paragraph --><p>no gist here</p><!-- /wp:paragraph -->";
+        assert!(
+            !block_required_matches(Some("atareao/opengist"), content),
+            "for_block must not match when the block comment is absent"
+        );
+    }
+
+    #[test]
+    fn for_block_requires_a_boundary_after_the_block_name() {
+        let content = "<!-- wp:atareao/opengist {\"gistId\":\"abc\"} /-->";
+        // A name that is a prefix of the real block must not match.
+        assert!(
+            !block_required_matches(Some("atareao/open"), content),
+            "for_block must not match a prefix of the block name"
+        );
+        // The exact name matches with attributes and with the closed form.
+        assert!(
+            block_required_matches(Some("atareao/opengist"), content),
+            "for_block must match the block with attributes"
+        );
+        assert!(
+            block_required_matches(Some("atareao/opengist"), "<!-- wp:atareao/opengist -->"),
+            "for_block must match the closed block comment"
+        );
+    }
+
+    #[test]
+    fn for_block_none_always_matches() {
+        assert!(
+            block_required_matches(None, ""),
+            "an asset with no for_block must always be eligible"
+        );
+        assert!(
+            block_required_matches(None, "<!-- wp:paragraph /-->"),
+            "an asset with no for_block must always be eligible"
+        );
+    }
+
+    #[test]
+    fn asset_url_is_public_plugin_path() {
+        let url = asset_url(
+            "https://x.test",
+            "atareao-functionality",
+            "blocks/opengist/index.js",
+        );
+        assert_eq!(
+            url, "https://x.test/wp-content/plugins/atareao-functionality/blocks/opengist/index.js",
+            "asset URLs must be published under /wp-content/plugins/<slug>/<src>"
+        );
+    }
+
+    #[test]
+    fn asset_url_never_contains_disk_absolute_path() {
+        let url = asset_url(
+            "https://x.test",
+            "atareao-functionality",
+            "blocks/opengist/index.js",
+        );
+        assert!(
+            !url.contains(env!("CARGO_MANIFEST_DIR")),
+            "published asset URLs must never leak absolute disk paths: {url}"
+        );
+    }
+
+    #[test]
+    fn asset_url_does_not_escape_the_plugin_directory() {
+        assert_eq!(
+            asset_url(
+                "https://x.test",
+                "atareao-functionality",
+                "../../wp-config.php"
+            ),
+            "https://x.test/wp-content/plugins/atareao-functionality/wp-config.php",
+            "`..` segments must not escape the plugin directory"
+        );
+        assert_eq!(
+            asset_url(
+                "https://x.test",
+                "atareao-functionality",
+                "blocks/../opengist/./index.js"
+            ),
+            "https://x.test/wp-content/plugins/atareao-functionality/opengist/index.js",
+            "inner `.`/`..` segments must be normalised"
+        );
+    }
+
+    #[test]
+    fn dedup_handles_keeps_each_once() {
+        let handles = ["opengist-block", "wp-hooks", "opengist-block", "wp-hooks"];
+        let deduped = dedup_handles(&handles);
+        assert_eq!(
+            deduped,
+            vec!["opengist-block".to_owned(), "wp-hooks".to_owned()],
+            "duplicate handles must collapse to a single entry, preserving first-seen order"
         );
     }
 }
