@@ -5,6 +5,8 @@
 //! the cache is filled with the same SQL PHP runs: one batched query for a
 //! query's posts and all their taxonomies, or a single-object, single-taxonomy
 //! query on a cache miss. Each (object, taxonomy) keeps that result order.
+use std::borrow::Cow;
+
 use crate::{FeedContext, FeedError};
 use wprs_query::Row;
 use wprs_query::wp_query::post_id;
@@ -24,14 +26,26 @@ fn int(bytes: &[u8]) -> i64 {
         .unwrap_or(0)
 }
 
-/// get_object_taxonomies( $post_type ) for the registered core types.
-fn object_taxonomies(post_type: &[u8]) -> Option<&'static [&'static str]> {
+/// get_object_taxonomies( $post_type ): the built-in types through the static
+/// table (the zero-cost fast path), plugin-registered types through the
+/// content registry. Priming runs per request, after boot, so `install_content`
+/// has already populated the registry by then.
+fn object_taxonomies(post_type: &[u8]) -> Option<Cow<'static, [&'static str]>> {
     match post_type {
-        b"post" => Some(&["category", "post_tag", "post_format"]),
+        b"post" => Some(Cow::Borrowed(&["category", "post_tag", "post_format"])),
         b"page" | b"attachment" | b"revision" | b"nav_menu_item" | b"wp_block"
-        | b"wp_navigation" | b"wp_global_styles" | b"wp_font_family" | b"wp_font_face" => Some(&[]),
+        | b"wp_navigation" | b"wp_global_styles" | b"wp_font_family" | b"wp_font_face" => {
+            Some(Cow::Borrowed(&[]))
+        }
         b"wp_template" | b"wp_template_part" => None,
-        _ => None,
+        _ => {
+            // A post type registered by a compiled plugin: the registry knows
+            // the taxonomies declared for it (empty when it has none, which
+            // just means there is nothing to prime). Invalid UTF-8 stays
+            // unsupported, as before.
+            let name = std::str::from_utf8(post_type).ok()?;
+            Some(Cow::Owned(wprs_model::registry::object_taxonomies(name)))
+        }
     }
 }
 
@@ -101,7 +115,7 @@ pub fn prime_post_terms<C: FeedContext>(ctx: &mut C, posts: &[Row]) -> Result<()
         let Some(names) = object_taxonomies(&field(post, "post_type")) else {
             return unsupported("term cache priming for this post type");
         };
-        for &name in names {
+        for &name in names.iter() {
             if !taxonomies.contains(&name) {
                 taxonomies.push(name);
             }
@@ -197,4 +211,54 @@ pub fn get_the_terms<C: FeedContext>(
         .collect();
     ctx.feed_state().object_terms.insert(key, ordered.clone());
     Ok(ordered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::object_taxonomies;
+
+    #[test]
+    fn builtin_post_type_keeps_its_static_taxonomies() {
+        assert_eq!(
+            object_taxonomies(b"post").as_deref(),
+            Some(&["category", "post_tag", "post_format"][..])
+        );
+    }
+
+    #[test]
+    fn taxonomy_less_builtins_map_to_an_empty_list() {
+        for name in [
+            "page",
+            "attachment",
+            "revision",
+            "nav_menu_item",
+            "wp_block",
+            "wp_navigation",
+            "wp_global_styles",
+            "wp_font_family",
+            "wp_font_face",
+        ] {
+            assert_eq!(object_taxonomies(name.as_bytes()).as_deref(), Some(&[][..]));
+        }
+    }
+
+    #[test]
+    fn block_templates_stay_unsupported() {
+        assert_eq!(object_taxonomies(b"wp_template"), None);
+        assert_eq!(object_taxonomies(b"wp_template_part"), None);
+    }
+
+    #[test]
+    fn non_utf8_post_type_stays_unsupported() {
+        assert_eq!(object_taxonomies(&[0xff, 0xfe]), None);
+    }
+
+    #[test]
+    fn plugin_post_type_falls_back_to_the_registry() {
+        // `install_content` is process-global and the wprs-feeds unit tests
+        // never install anything, so a plugin-declared type resolves through
+        // the registry to an empty taxonomy list instead of `None` — which is
+        // what makes priming succeed rather than fail with "unsupported".
+        assert_eq!(object_taxonomies(b"tutorial").as_deref(), Some(&[][..]));
+    }
 }
