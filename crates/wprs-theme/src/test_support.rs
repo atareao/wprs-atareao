@@ -34,6 +34,11 @@ pub(crate) struct MockThemeCtx {
 }
 
 impl MockThemeCtx {
+    /// Set a raw option value for tests that need site configuration.
+    pub(crate) fn set_option(&mut self, name: &[u8], value: &[u8]) {
+        self.options.insert(name.to_vec(), value.to_vec());
+    }
+
     pub(crate) fn new() -> Self {
         let mut options = HashMap::new();
         options.insert(b"home".to_vec(), b"http://example.test".to_vec());

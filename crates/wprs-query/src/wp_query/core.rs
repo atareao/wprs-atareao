@@ -3166,7 +3166,10 @@ pub fn get_queried_object<C: QueryContext>(
         });
     }
     if f.is_post_type_archive {
-        return Err(QueryError::Unsupported("post type archive queried objects"));
+        // get_queried_object() returns the WP_Post_Type object for a post type
+        // archive; QueriedObject has no post-type variant, so consumers see the
+        // same (None, 0) shape a search request produces.
+        return Ok((None, 0));
     }
     if f.is_posts_page {
         // get_post( get_option( 'page_for_posts' ) ).
