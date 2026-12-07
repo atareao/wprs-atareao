@@ -2041,12 +2041,17 @@ mod tests {
                 "{file} lands in menu_nopriv"
             );
             assert!(
-                admin.menu.submenu_nopriv.iter().any(|(p, f)| p == &file && f == &file),
+                admin
+                    .menu
+                    .submenu_nopriv
+                    .iter()
+                    .any(|(p, f)| p == &file && f == &file),
                 "{file} All entry lands in submenu_nopriv"
             );
             assert!(
-                admin.menu.submenu_nopriv.iter().any(|(p, f)| p == &file
-                    && f == &format!("post-new.php?post_type={}", def.name)),
+                admin.menu.submenu_nopriv.iter().any(
+                    |(p, f)| p == &file && f == &format!("post-new.php?post_type={}", def.name)
+                ),
                 "{} Add entry lands in submenu_nopriv",
                 def.name
             );
