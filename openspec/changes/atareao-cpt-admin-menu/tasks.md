@@ -8,4 +8,4 @@
 - [x] 2.3 parent_file/submenu_file en las pantallas edit.php/post-new.php de CPTs — ya existía (edit.rs:716-735, editor.rs:329-333); verificado
 ## 3. Verificación
 - [x] 3.1 `cargo test`, `cargo clippy -- -D warnings`, `cargo fmt --check` — clippy/fmt limpios; `cargo test --workspace` verde (93 targets); `cargo test -p wprs-runtime --features sqlite --lib` = 78 pasan + los 6 fallos pre-existentes de mysql en config/setup_config (conocidos, idénticos en tree limpio)
-- [ ] 3.2 E2E local: 5 menús visibles, crear un podcast desde wp-admin (post-new → publish → visible en /podcast/)
+- [x] 3.2 E2E local: 5 menús visibles, crear un podcast desde wp-admin (post-new → publish → visible en /podcast/)
