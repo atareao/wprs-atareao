@@ -2051,7 +2051,7 @@ mod tests {
         for def in plugin_defs() {
             let file = format!("edit.php?post_type={}", def.name);
             assert!(
-                admin.menu.menu_nopriv.iter().any(|f| *f == file),
+                admin.menu.menu_nopriv.contains(&file),
                 "{file} lands in menu_nopriv"
             );
             assert!(
