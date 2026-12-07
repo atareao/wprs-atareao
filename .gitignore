@@ -13,3 +13,10 @@
 # Local OpenCode session state and handoff notes.
 /.opencode/
 /HANDOFF.md
+
+# Deployment artifacts (local quadlet + volumes contain secrets)
+wprs.container
+wprs-*.volume
+wprs-*.network
+wprs-*.tar.gz
+HANDOFF.md
