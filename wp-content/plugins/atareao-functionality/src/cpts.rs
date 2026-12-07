@@ -33,8 +33,6 @@ fn tutorial() -> PostTypeDef {
     def.has_archive = true;
     // `/tutoriales/`, distinct from the `/tutorial/<slug>/` single base.
     def.archive_slug = Some("tutoriales".to_owned());
-    // The legacy site maps the tutorial capabilities to their meta caps.
-    def.map_meta_cap = true;
     def.rewrite_slug = Some(TUTORIAL.to_owned());
     def
 }
@@ -94,11 +92,15 @@ fn base(name: &str, label: &str) -> PostTypeDef {
         exclude_from_search: false,
         hierarchical: false,
         has_archive: false,
-        // Archive slug and meta-cap mapping are per type: tutorials and
-        // applications archive under a plural slug, podcast/software keep the
-        // `rewrite_slug` base (`/podcast/`, `/software/`). See the builders.
+        // Archive slug is per type: tutorials and applications archive under
+        // a plural slug, podcast/software keep the `rewrite_slug` base
+        // (`/podcast/`, `/software/`). See the builders.
         archive_slug: None,
-        map_meta_cap: false,
+        // The legacy registration is `'capability_type' => 'post'` with no
+        // capabilities argument; WordPress's `WP_Post_Type::set_props` turns
+        // `map_meta_cap` on for such a core capability type, so the meta caps
+        // resolve per author and status (the legacy site maps them too).
+        map_meta_cap: true,
         query_var: Some(name.to_owned()),
         rewrite_slug: None,
         // The legacy site does not set `rest_base`, so WordPress exposes the

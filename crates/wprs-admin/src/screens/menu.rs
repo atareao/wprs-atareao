@@ -1811,12 +1811,12 @@ mod tests {
     }
 
     /// The `atareao-functionality` post type declarations, in registration
-    /// order: `capability_type` ("post", "posts") for every type and
-    /// `map_meta_cap` only for `tutorial`.
+    /// order: `capability_type` ("post", "posts") and `map_meta_cap` true for
+    /// every type — what WordPress's `set_props` derives for the legacy
+    /// `'capability_type' => 'post'` registration without explicit caps.
     fn plugin_defs() -> Vec<PostTypeDef> {
         let mut tutorial = PostTypeDef::new("tutorial").expect("valid tutorial definition");
         tutorial.label = "Tutorial".into();
-        tutorial.map_meta_cap = true;
         tutorial.has_archive = true;
         tutorial.archive_slug = Some("tutoriales".into());
         tutorial.rewrite_slug = Some("tutorial".into());
@@ -1844,6 +1844,7 @@ mod tests {
             &mut software,
         ] {
             def.capability_type = ("post".into(), "posts".into());
+            def.map_meta_cap = true;
             def.rest_base = Some(def.name.clone());
         }
         vec![tutorial, capitulo, aplicacion, podcast, software]
