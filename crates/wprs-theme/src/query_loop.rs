@@ -373,9 +373,6 @@ pub(crate) fn get_post_class<C: ThemeContext>(
 ) -> Result<Vec<u8>, ThemeError> {
     let id = post_id(post);
     let post_type = field(post, "post_type");
-    if !matches!(post_type.as_slice(), b"post" | b"page") {
-        return unsupported("post classes for other post types");
-    }
     let mut classes: Vec<Vec<u8>> = css_class.map(<[u8]>::to_vec).into_iter().collect();
     classes.extend([
         format!("post-{id}").into_bytes(),
@@ -1455,8 +1452,22 @@ pub(crate) fn archive_title<C: ThemeContext>(
             None => wprs_feeds::i18n::translate(ctx, msgid)?,
         };
         (translated.into_bytes(), Vec::new())
-    } else if f.is_tax || f.is_post_type_archive {
-        return unsupported("archive titles for taxonomies and post type archives");
+    } else if f.is_tax {
+        return unsupported("archive titles for taxonomies");
+    } else if f.is_post_type_archive {
+        // post_type_archive_title(): the post type's label. get_the_archive_title
+        // applies no prefix for post type archives.
+        let post_type = match main.vars.get(&key("post_type")) {
+            Some(Value::String(name)) if !name.is_empty() && name != b"0" => {
+                String::from_utf8_lossy(name).into_owned()
+            }
+            _ => String::new(),
+        };
+        let label = match wprs_model::registry::post_type_def(post_type.as_bytes()) {
+            Some(def) => def.label.clone(),
+            None => post_type,
+        };
+        (label.into_bytes(), Vec::new())
     } else {
         (
             wprs_feeds::i18n::translate(ctx, "Archives")?.into_bytes(),

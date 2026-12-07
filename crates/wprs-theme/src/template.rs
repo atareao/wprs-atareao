@@ -548,8 +548,8 @@ fn collect_groups<C: QueryContext>(
     query: &WpQuery,
 ) -> Result<Vec<(&'static str, Vec<String>)>, ThemeError> {
     let f = &query.flags;
-    if f.is_embed || f.is_post_type_archive {
-        return unsupported("embed/post type archive template hierarchy");
+    if f.is_embed {
+        return unsupported("embed template hierarchy");
     }
     let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
     let one = |name: &str| vec![format!("{name}.php")];
@@ -567,6 +567,18 @@ fn collect_groups<C: QueryContext>(
     }
     if f.is_privacy_policy {
         groups.push(("privacypolicy", one("privacy-policy")));
+    }
+    if f.is_post_type_archive {
+        // get_post_type_archive_template -> get_archive_template: the queried
+        // type's archive template, then the generic archive (the final "index"
+        // group below supplies the index.php fallback).
+        let post_type = var(query, "post_type");
+        let mut names = Vec::new();
+        if !post_type.is_empty() {
+            names.push(format!("archive-{post_type}.php"));
+        }
+        names.push("archive.php".into());
+        groups.push(("archive", names));
     }
     if f.is_tax {
         // get_taxonomy_template: the queried term's slug and ID.
@@ -684,7 +696,7 @@ fn collect_groups<C: QueryContext>(
     if f.is_date {
         groups.push(("date", one("date")));
     }
-    if f.is_archive {
+    if f.is_archive && !f.is_post_type_archive {
         groups.push(("archive", one("archive")));
     }
     groups.push(("index", one("index")));

@@ -343,7 +343,18 @@ pub fn document_title<C: ThemeContext>(
     } else if front {
         bloginfo_display(ctx, "name", "blogname")?
     } else if f.is_post_type_archive {
-        return unsupported("document titles for post type archives");
+        // wp_get_document_title's 'title' part for post type archives is
+        // post_type_archive_title(): the post type's label.
+        let post_type = match main.vars.get(&Key::from_bytes(b"post_type".to_vec())) {
+            Some(Value::String(name)) if !name.is_empty() && name != b"0" => {
+                String::from_utf8_lossy(name).into_owned()
+            }
+            _ => String::new(),
+        };
+        match wprs_model::registry::post_type_def(post_type.as_bytes()) {
+            Some(def) => def.label.clone().into_bytes(),
+            None => post_type.into_bytes(),
+        }
     } else if f.is_tax {
         // single_term_title( '', false ).
         match queried {
@@ -747,7 +758,37 @@ pub fn feed_links_extra_with<C: ThemeContext>(
         if !show_post_type_archive_feed {
             None
         } else {
-            return unsupported("feed links for post type archives");
+            // get_query_var( 'post_type' ): a post type archive queries a
+            // single type, so the var is the plain name; without one there is
+            // no link to emit.
+            let post_type = match main.vars.get(&Key::from_bytes(b"post_type".to_vec())) {
+                Some(Value::String(name)) if !name.is_empty() && name != b"0" => {
+                    String::from_utf8_lossy(name).into_owned()
+                }
+                _ => String::new(),
+            };
+            if post_type.is_empty() {
+                None
+            } else {
+                match wprs_feeds::permalinks::get_post_type_archive_feed_link(ctx, &post_type, "")?
+                {
+                    Some(link) => {
+                        // The title's third placeholder is the post type's
+                        // label; an unregistered type falls back to its name.
+                        let label = match wprs_model::registry::post_type_def(post_type.as_bytes())
+                        {
+                            Some(def) => def.label.clone().into_bytes(),
+                            None => post_type.clone().into_bytes(),
+                        };
+                        let title = format_feed_title(
+                            &feed_arg_bytes(&args, b"posttypetitle"),
+                            &[&name, &sep, &label],
+                        );
+                        Some((title, link))
+                    }
+                    None => None,
+                }
+            }
         }
     } else if f.is_category {
         let show_category_feed = apply_filters(
@@ -1485,7 +1526,21 @@ pub(crate) fn body_classes<C: ThemeContext>(
         }
     } else if f.is_archive {
         if f.is_post_type_archive {
-            return unsupported("post type archive body classes");
+            // get_body_class(): 'archive' was already pushed above (a post
+            // type archive is an archive), so this branch only adds the
+            // generic and the type-specific class. The var-reading matches
+            // the document_title / feed_links_extra branches; without a
+            // type var only the generic class is emitted.
+            classes.push(b"post-type-archive".to_vec());
+            let post_type = match main.vars.get(&Key::from_bytes(b"post_type".to_vec())) {
+                Some(Value::String(name)) if !name.is_empty() && name != b"0" => {
+                    String::from_utf8_lossy(name).into_owned()
+                }
+                _ => String::new(),
+            };
+            if !post_type.is_empty() {
+                classes.push(format!("post-type-archive-{post_type}").into_bytes());
+            }
         } else if f.is_author {
             classes.push(b"author".to_vec());
             if let Some(QueriedObject::User(id)) = queried
@@ -1643,16 +1698,60 @@ pub(crate) fn body_classes<C: ThemeContext>(
     Ok(unique)
 }
 
+/// The `RestTypeInfo` the rest_get_route_for_post helpers read, derived from
+/// the installed plugin definition: rest_base defaults to the post type name
+/// (WordPress's `$post_type_obj->rest_base`), the namespace to "wp/v2".
+/// `None` for built-in or unknown types (the plugin registry is extras-only).
+fn rest_type_info_for_post_type(post_type: &[u8]) -> Option<wprs_model::rest_schema::RestTypeInfo> {
+    let def = wprs_model::registry::post_type_def(post_type)?;
+    Some(wprs_model::rest_schema::RestTypeInfo {
+        name: def.name.as_bytes().to_vec(),
+        show_in_rest: def.show_in_rest,
+        rest_namespace: Value::String(Vec::new()),
+        rest_base: Value::String(
+            def.rest_base
+                .clone()
+                .unwrap_or_else(|| def.name.clone())
+                .into_bytes(),
+        ),
+    })
+}
+
+/// rest_get_route_for_post( $post ): the queried post's REST item route for
+/// any registered post type ('' for an unknown type or one hidden from REST).
+fn rest_route_for_post<C: ThemeContext>(
+    ctx: &mut C,
+    post_type: &[u8],
+    id: i64,
+) -> Result<String, ThemeError> {
+    match post_type {
+        b"post" => return Ok(format!("/wp/v2/posts/{id}")),
+        b"page" => return Ok(format!("/wp/v2/pages/{id}")),
+        _ => {}
+    }
+    let Some(info) = rest_type_info_for_post_type(post_type) else {
+        return Ok(String::new());
+    };
+    let route = wprs_model::rest_schema::rest_get_route_for_post(ctx, id, Some(&info));
+    match route {
+        Value::String(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => unsupported("non-string rest_route_for_post filter results"),
+    }
+}
+
 /// rest_get_queried_resource_route.
-fn resource_route(main: &WpQuery, queried: &Option<QueriedObject>) -> Result<String, ThemeError> {
+fn resource_route<C: ThemeContext>(
+    ctx: &mut C,
+    main: &WpQuery,
+    queried: &Option<QueriedObject>,
+) -> Result<String, ThemeError> {
     let f = main.flags;
     Ok(if f.is_singular {
         match queried {
-            Some(QueriedObject::Post(post)) => match content::field(post, "post_type").as_slice() {
-                b"post" => format!("/wp/v2/posts/{}", post_id(post)),
-                b"page" => format!("/wp/v2/pages/{}", post_id(post)),
-                _ => return unsupported("REST routes for other post types"),
-            },
+            Some(QueriedObject::Post(post)) => {
+                let post_type = content::field(post, "post_type");
+                rest_route_for_post(ctx, &post_type, post_id(post))?
+            }
             _ => String::new(),
         }
     } else if f.is_category || f.is_tag || f.is_tax {
@@ -2115,7 +2214,7 @@ pub(crate) fn rest_output_link<C: ThemeContext>(
         .concat(),
     );
     require_unhooked(ctx, "rest_queried_resource_route")?;
-    let route = resource_route(main, queried)?;
+    let route = resource_route(ctx, main, queried)?;
     if !route.is_empty() {
         let href = rest_url(ctx, &route)?;
         let href = esc_url(ctx, &href)?;
@@ -2252,7 +2351,7 @@ pub fn link_headers<C: ThemeContext>(
             String::from_utf8_lossy(&api)
         ),
     ));
-    let route = resource_route(main, &queried)?;
+    let route = resource_route(ctx, main, &queried)?;
     if !route.is_empty() {
         let href = rest_url(ctx, &route)?;
         headers.push((
@@ -3229,4 +3328,153 @@ pub fn rest_legacy_widget_preview<C: ThemeContext>(
         b"\t\t</body>\n\t\t</html>\n\t\t",
     ]
     .concat())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Once;
+
+    use wprs_model::post_defs::{ContentDefs, PostTypeDef};
+    use wprs_model::registry;
+
+    use super::*;
+    use crate::test_support::MockThemeCtx;
+
+    static INSTALL: Once = Once::new();
+
+    fn install_defs() {
+        INSTALL.call_once(|| {
+            let mut tutorial = PostTypeDef::new("tutorial").expect("valid post type");
+            tutorial.label = "Tutorial".to_owned();
+            tutorial.has_archive = true;
+            tutorial.archive_slug = Some("tutoriales".to_owned());
+            tutorial.rewrite_slug = Some("tutorial".to_owned());
+            tutorial.query_var = Some("tutorial".to_owned());
+            let defs = ContentDefs {
+                post_types: vec![tutorial],
+                taxonomies: Vec::new(),
+            };
+            assert_eq!(registry::install_content(&defs), Ok(()));
+        });
+    }
+
+    fn ctx_with(structure: Option<&str>) -> MockThemeCtx {
+        install_defs();
+        let mut ctx = MockThemeCtx::new();
+        ctx.set_option(b"blogname", b"Atareao");
+        if let Some(structure) = structure {
+            ctx.set_option(b"permalink_structure", structure.as_bytes());
+        }
+        ctx
+    }
+
+    fn archive_query(post_type: Option<&[u8]>) -> WpQuery {
+        let mut main = WpQuery::default();
+        main.flags.is_post_type_archive = true;
+        // parse_query(): a post type archive is also an archive.
+        main.flags.is_archive = true;
+        if let Some(post_type) = post_type {
+            main.vars.insert(
+                Key::from_bytes(b"post_type".to_vec()),
+                Value::String(post_type.to_vec()),
+            );
+        }
+        main
+    }
+
+    /// feed_links_extra emits the post type archive feed: the pinned pretty
+    /// form (`{archive}/{feed}/`, the documented `specs/wprs-permalinks`
+    /// divergence from WordPress's `{archive}/feed/`) titled with the post
+    /// type's label.
+    #[test]
+    fn post_type_archive_feed_link_is_emitted_with_pretty_permalinks() {
+        let mut ctx = ctx_with(Some("/%postname%/"));
+        let main = archive_query(Some(b"tutorial"));
+        let out = feed_links_extra(&mut ctx, &main, &None).expect("CPT archive feed link");
+        assert_eq!(
+            out,
+            b"<link rel=\"alternate\" type=\"application/rss+xml\" title=\"Atareao &raquo; Tutorial Feed\" href=\"http://example.test/tutoriales/rss2/\" />\n".as_slice()
+        );
+    }
+
+    /// Without pretty permalinks the feed keeps the `?post_type=` query
+    /// string form, with `&` escaped for the attribute.
+    #[test]
+    fn post_type_archive_feed_link_falls_back_to_the_query_string() {
+        let mut ctx = ctx_with(None);
+        let main = archive_query(Some(b"tutorial"));
+        let out = feed_links_extra(&mut ctx, &main, &None).expect("CPT archive feed link");
+        assert_eq!(
+            out,
+            b"<link rel=\"alternate\" type=\"application/rss+xml\" title=\"Atareao &raquo; Tutorial Feed\" href=\"http://example.test/?post_type=tutorial&#038;feed=rss2\" />\n".as_slice()
+        );
+    }
+
+    /// An archive query without a `post_type` var emits nothing instead of
+    /// failing the whole page (the 501 this branch replaces).
+    #[test]
+    fn post_type_archive_without_a_type_var_emits_nothing() {
+        let mut ctx = ctx_with(None);
+        let main = archive_query(None);
+        let out = feed_links_extra(&mut ctx, &main, &None).expect("no 501 for a typeless archive");
+        assert!(out.is_empty());
+    }
+
+    /// An unregistered type has no archive link (WordPress: false), so no
+    /// tag is emitted and the page still renders.
+    #[test]
+    fn unregistered_post_type_emits_no_feed_link() {
+        let mut ctx = ctx_with(Some("/%postname%/"));
+        let main = archive_query(Some(b"nosuchtype"));
+        let out = feed_links_extra(&mut ctx, &main, &None).expect("unknown type is skipped");
+        assert!(out.is_empty());
+    }
+
+    /// get_body_class() for a post type archive: the shared `archive` push
+    /// precedes `post-type-archive`, which precedes the type-specific class
+    /// (the 501 this branch replaces).
+    #[test]
+    fn post_type_archive_body_classes_carry_the_type() {
+        let mut ctx = ctx_with(None);
+        // get_stylesheet()/get_template(): the bundled block theme, so the
+        // custom-logo read behind the trailing classes resolves.
+        ctx.set_option(b"stylesheet", b"atareao-theme");
+        ctx.set_option(b"template", b"atareao-theme");
+        let main = archive_query(Some(b"tutorial"));
+        let classes = body_classes(&mut ctx, &main, &None).expect("CPT archive body classes");
+        let position = |class: &[u8]| {
+            classes
+                .iter()
+                .position(|c| c.as_slice() == class)
+                .unwrap_or_else(|| panic!("missing body class {class:?}"))
+        };
+        let archive = position(b"archive");
+        assert_eq!(
+            position(b"post-type-archive"),
+            archive + 1,
+            "post-type-archive must follow archive"
+        );
+        assert_eq!(
+            position(b"post-type-archive-tutorial"),
+            archive + 2,
+            "the type-specific class must follow the generic one"
+        );
+    }
+
+    /// Without a `post_type` var only the generic `post-type-archive` class
+    /// is emitted: the queried type is unknown, so the third class is
+    /// skipped instead of failing the page.
+    #[test]
+    fn post_type_archive_without_a_type_var_skips_the_specific_class() {
+        let mut ctx = ctx_with(None);
+        ctx.set_option(b"stylesheet", b"atareao-theme");
+        ctx.set_option(b"template", b"atareao-theme");
+        let main = archive_query(None);
+        let classes = body_classes(&mut ctx, &main, &None).expect("typeless archive body classes");
+        assert!(classes.contains(&b"post-type-archive".to_vec()));
+        assert!(
+            !classes.iter().any(|c| c.starts_with(b"post-type-archive-")),
+            "no type-specific class without a post_type var"
+        );
+    }
 }

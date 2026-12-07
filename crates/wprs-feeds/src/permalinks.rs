@@ -1208,7 +1208,8 @@ pub fn get_post_type_archive_link<C: FeedContext>(
     .map(Some)
 }
 
-/// get_post_type_archive_feed_link( $post_type, $feed ) for a non-empty `feed`.
+/// get_post_type_archive_feed_link( $post_type, $feed ): `''` selects the
+/// default feed; `None` for a type without an archive (WordPress returns false).
 ///
 /// With pretty permalinks and an archive, the feed lives at
 /// `{archive}/{feed}/`; otherwise it keeps the `?feed=` query string.
@@ -1217,6 +1218,7 @@ pub fn get_post_type_archive_feed_link<C: FeedContext>(
     post_type: &str,
     feed: &str,
 ) -> Result<Option<Vec<u8>>, FeedError> {
+    let feed = if feed.is_empty() { DEFAULT_FEED } else { feed };
     let Some(link) = get_post_type_archive_link(ctx, post_type)? else {
         return Ok(None);
     };

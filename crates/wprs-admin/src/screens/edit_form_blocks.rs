@@ -81,7 +81,7 @@ pub fn build(
     admin.enqueue_script("heartbeat")?;
     admin.enqueue_script("wp-edit-post")?;
     // rest_get_route_for_post( $post ).
-    let rest_base = if ty.name == "page" { "pages" } else { "posts" };
+    let rest_base = ty.rest_base;
     let rest_path = format!("/wp/v2/{rest_base}/{id}");
     // get_stylesheet().
     let stylesheet = match wprs_theme::classic::loaded(ctx) {
@@ -182,9 +182,13 @@ pub fn build(
     let mut initial_edits = Vec::new();
     let is_new_post = field(post, "post_status") == b"auto-draft";
     if is_new_post {
-        initial_edits.push(("title", text(&field(post, "post_title"))));
-        initial_edits.push(("content", text(&field(post, "post_content"))));
-        if ty.name == "post" {
+        if super::editor::supports(ty, "title") {
+            initial_edits.push(("title", text(&field(post, "post_title"))));
+        }
+        if super::editor::supports(ty, "editor") {
+            initial_edits.push(("content", text(&field(post, "post_content"))));
+        }
+        if super::editor::supports(ty, "excerpt") {
             initial_edits.push(("excerpt", text(&field(post, "post_excerpt"))));
         }
     }
@@ -1035,13 +1039,16 @@ pub fn editor_registry_scripts(ctx: &mut Ctx) -> Result<(Arc<str>, Option<Arc<st
 /// The server-registered block definitions
 /// (get_block_editor_server_block_settings()) and block bindings sources
 /// for the active theme. The pinned data was generated under Twenty
-/// Twenty-Five; the other bundled block themes differ from it only where
-/// that theme's functions.php reaches the registries: its
+/// Twenty-Five; the other bundled block themes register no block types or
+/// bindings sources of their own, so their server settings are the same core
+/// definitions without the TT5-only bits: that theme's
 /// `twentytwentyfive/format` bindings source, and post-formats support,
 /// which makes the post_format taxonomy show_in_nav_menus and so a
-/// core/navigation-link variation. The classic themes register no block
-/// types of their own. The template-part variations depend on the stored
-/// template parts.
+/// core/navigation-link variation. (Twenty Twenty-Three has no functions.php;
+/// Twenty Twenty-Four's only enqueues assets and registers block styles, and
+/// the custom `atareao-theme` registers nothing.) The classic themes register
+/// no block types of their own. The template-part variations depend on the
+/// stored template parts.
 pub fn editor_registry(ctx: &mut Ctx) -> Result<(Value, Value)> {
     let data = wprs_blocks::editor_data::get();
     let mut definitions = data["definitions"].clone();
@@ -1053,7 +1060,10 @@ pub fn editor_registry(ctx: &mut Ctx) -> Result<(Value, Value)> {
         && data["stylesheet"].as_str() != Some(theme.stylesheet)
     {
         if data["stylesheet"].as_str() != Some("twentytwentyfive")
-            || !matches!(theme.stylesheet, "twentytwentyfour" | "twentytwentythree")
+            || !matches!(
+                theme.stylesheet,
+                "twentytwentyfour" | "twentytwentythree" | "atareao-theme"
+            )
         {
             return unsupported("block editor definitions for another theme");
         }
@@ -1108,6 +1118,12 @@ fn bundled_block_styles_script(theme: &wprs_theme::bundled::Bundled) -> Result<S
 /// WP_Block_Styles_Registry::get_all_registered(): the theme's
 /// register_block_style() calls (init), then the block style variations
 /// registered from its styles/ partials, grouped by block.
+///
+/// The functions.php styles are pinned per bundled theme: a theme whose
+/// functions.php registers none (Twenty Twenty-Three, atareao-theme) still
+/// contributes its styles/ partials below, and any other theme simply
+/// registers no block styles — the registry collects only what the theme
+/// itself registered, so the empty result is the correct one.
 fn registered_block_styles(
     theme: &wprs_theme::bundled::Bundled,
 ) -> Result<Vec<(String, String, String)>> {
@@ -1133,7 +1149,11 @@ fn registered_block_styles(
         }
         // Twenty Twenty-Three has no functions.php.
         "twentytwentythree" => {}
-        _ => return unsupported("this theme's registered block styles"),
+        // Any other theme registers the block styles its functions.php
+        // registered, and none does: registered_block_styles() collects only
+        // what a theme itself registered, so the styles/ partials below are
+        // all such a theme (atareao-theme) can contribute.
+        _ => {}
     }
     for source in theme.partials {
         let partial: serde_json::Value =
@@ -1368,12 +1388,37 @@ fn preload_path_dep_mask(path: &str, method: &str) -> SqlDepMask {
     if method == "GET"
         && (path.starts_with("/wp/v2/posts/")
             || path.starts_with("/wp/v2/pages/")
-            || path.starts_with("/wp/v2/navigation"))
+            || path.starts_with("/wp/v2/navigation")
+            // A plugin post type's item response carries its registered meta
+            // and REST fields, like the posts and pages controllers'.
+            || plugin_post_type_item_path(path))
     {
         base.with(SharedGroup::PostMeta)
     } else {
         base
     }
+}
+
+/// Whether `path` is a plugin post type's collection item route
+/// (`/wp/v2/<rest_base>/<id>` and its subroutes), whose response depends on
+/// the post meta.
+fn plugin_post_type_item_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/wp/v2/") else {
+        return false;
+    };
+    let Some((base, item)) = rest.split_once('/') else {
+        return false;
+    };
+    let id = item.split(['/', '?', '&']).next().unwrap_or_default();
+    if id.parse::<i64>().is_err() {
+        return false;
+    }
+    // The effective REST base: the registered one, else the type name plus an
+    // `s` (PostTypeDef::effective_rest_base()).
+    wprs_model::registry::all_post_type_defs().any(|def| match def.rest_base.as_deref() {
+        Some(registered) => registered == base,
+        None => base.strip_suffix('s') == Some(def.name.as_str()),
+    })
 }
 
 /// block_editor_rest_api_preload( $preload_paths, $context ).
