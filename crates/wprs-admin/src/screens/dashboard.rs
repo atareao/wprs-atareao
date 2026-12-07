@@ -1354,10 +1354,18 @@ fn quick_press_with(
 /// auto-draft cleanup event, then update_user_option(
 /// 'dashboard_quick_press_last_post_id' ).
 /// get_default_post_to_edit( $post_type, true ): wp_insert_post() of an
-/// auto-draft titled "Auto Draft" by the user, its guid update, and the
-/// auto-draft cleanup event. Returns the new post ID.
+/// auto-draft titled "Auto Draft" by the user, its guid update, the status
+/// transition actions (transition_post_status, new_to_auto-draft and
+/// auto-draft_{post_type}), and the auto-draft cleanup event. Returns the new
+/// post ID.
 pub fn insert_auto_draft(ctx: &mut Ctx, uid: u64, post_type: &str) -> Result<i64> {
     let post_type_sql = super::customize::sql_escape(post_type);
+    // post_type_link is deliberately absent from this list: that filter is
+    // applied only by permalink resolution (get_post_permalink/get_permalink),
+    // which this pinned auto-draft insert does not perform (the guid is
+    // written as ?p=ID directly), so plugin callbacks on it cannot affect this
+    // code path and guarding it would 501 post-new.php for plugins that
+    // legitimately register one.
     for hook in [
         "wp_insert_post_empty_content",
         "wp_insert_post_data",
@@ -1372,7 +1380,6 @@ pub fn insert_auto_draft(ctx: &mut Ctx, uid: u64, post_type: &str) -> Result<i64
         "pre_post_type",
         "pre_comment_status",
         "pre_ping_status",
-        "post_type_link",
         "post_link",
         "pre_post_link",
         "save_post",
@@ -1383,12 +1390,14 @@ pub fn insert_auto_draft(ctx: &mut Ctx, uid: u64, post_type: &str) -> Result<i64
         "edit_post",
         "edit_post_post",
         "edit_post_page",
-        "transition_post_status",
+        // The status-transition hooks (transition_post_status, new_to_auto-draft
+        // and auto-draft_{post_type}) are deliberately absent from this list:
+        // wp_insert_post() fires them for this very insert (see the dispatch
+        // below), so plugins legitimately register callbacks on them — the same
+        // reasoning as post_type_link above. new_post stays guarded: no
+        // wp_insert_post() version fires such an action, so a callback
+        // registered on it could not run here either.
         "new_post",
-        "auto-draft_to_auto-draft",
-        "new_to_auto-draft",
-        "auto-draft_post",
-        "auto-draft_page",
         "clean_post_cache",
         "update_user_metadata",
         "add_user_metadata",
@@ -1438,6 +1447,31 @@ pub fn insert_auto_draft(ctx: &mut Ctx, uid: u64, post_type: &str) -> Result<i64
         "UPDATE {p}posts SET guid = '{guid_sql}' WHERE ID = {id}"
     ))
     .map_err(|e| e.to_string())?;
+    // wp_insert_post() transitions the status ('new' -> 'auto-draft') right
+    // after the guid is written and with the final row: transition_post_status,
+    // new_to_auto-draft and auto-draft_{post_type} fire with the WP_Post value.
+    // The core default callbacks (_transition_post_status,
+    // _update_term_count_on_transition_post_status) are no-ops for an auto-draft
+    // (never publish), so only the actions themselves matter. save_post and
+    // wp_after_insert_post do not fire: get_default_post_to_edit() inserts with
+    // $fire_after_hooks = false.
+    let row = ctx
+        .query_rows(&format!(
+            "SELECT {p}posts.* FROM {p}posts WHERE {p}posts.ID = {id}"
+        ))
+        .map_err(|e| e.to_string())?;
+    let Some(row) = row.first() else {
+        return Err("auto-draft row missing after insert".into());
+    };
+    let post_value = wprs_query::post_functions::wp_post_value(row);
+    let registry = wprs_model::post_api::PostStatusRegistry::initial();
+    wprs_model::post_read::wp_transition_post_status(
+        ctx,
+        &registry,
+        b"auto-draft",
+        b"new",
+        &post_value,
+    );
     if post_type == "post"
         && wprs_theme::theme_info::current_theme_supports(ctx, "post-formats")
             .map_err(|e| e.to_string())?
