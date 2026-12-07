@@ -147,7 +147,9 @@ pub(crate) fn prepare(ctx: &mut Ctx, admin: &mut Admin, args: &PhpArray) -> Resu
         "months_dropdown_results",
         "restrict_manage_posts",
         "upload_per_page",
-        "request",
+        // "request" is deliberately absent: WP applies that filter only in
+        // WP::parse_request() and wp-admin list-table screens build their
+        // query vars without it, so callbacks on it are irrelevant here.
         "post_mime_types",
         "pre_get_available_post_mime_types",
         "the_post",
