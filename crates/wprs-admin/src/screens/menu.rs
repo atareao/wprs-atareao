@@ -385,6 +385,54 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         10,
         item(&["Add Page", "edit_pages", "post-new.php?post_type=page"]),
     );
+    // wp-admin/menu.php's plugin post type loop: every registered type with
+    // UI (`show_ui`/`show_in_menu` derive from `public`; the built-ins keep
+    // their dedicated entries above) gets a top-level `edit.php?post_type=`
+    // entry. A definition carries no `menu_position`/`menu_icon`, so the
+    // entry takes the next free position of the object menu group and the
+    // `dashicons-admin-post` fallback icon. Labels follow
+    // register_post_type() with only a `label`: `menu_name`/`all_items`
+    // fall back to it (_get_custom_object_labels()) and `add_new_item`
+    // keeps the hierarchy's default ("Add Post").
+    for def in wprs_model::registry::all_post_type_defs() {
+        if !def.public {
+            continue;
+        }
+        let edit_posts = format!("edit_{}", def.capability_type.1);
+        let file = format!("edit.php?post_type={}", def.name);
+        let new_file = format!("post-new.php?post_type={}", def.name);
+        let menu_name = if def.label.is_empty() {
+            def.name.as_str()
+        } else {
+            def.label.as_str()
+        };
+        let mut position = 5;
+        while m.menu.iter().any(|(index, _)| *index == position) {
+            position += 1;
+        }
+        m.set_menu(
+            position,
+            item(&[
+                menu_name,
+                &edit_posts,
+                &file,
+                "",
+                &format!("menu-top menu-icon-{}", def.name),
+                &format!("menu-posts-{}", def.name),
+                "dashicons-admin-post",
+            ]),
+        );
+        m.set_sub(&file, 5, item(&[menu_name, &edit_posts, &file]));
+        m.set_sub(
+            &file,
+            10,
+            item(&[
+                super::editor::default_label("add_new_item", def.hierarchical),
+                &edit_posts,
+                &new_file,
+            ]),
+        );
+    }
     m.set_menu(
         59,
         item(&["", "read", "separator2", "", "wp-menu-separator"]),

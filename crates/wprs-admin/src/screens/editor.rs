@@ -125,7 +125,7 @@ fn editor_type_from_definition(def: &PostTypeDef) -> EditorType {
 
 /// One label of `WP_Post_Type::get_default_labels()`: the non-hierarchical
 /// default, or the hierarchical one for a hierarchical type.
-fn default_label(key: &str, hierarchical: bool) -> &'static str {
+pub(crate) fn default_label(key: &str, hierarchical: bool) -> &'static str {
     let pair = wprs_model::post_types::default_post_type_labels()
         .get_bytes(key.as_bytes())
         .cloned();
