@@ -29,8 +29,8 @@
 mod common;
 
 use common::{
-    AUTHOR, NewPost, SUBSCRIBER, Site, User, body_object, expect_error, expect_status,
-    insert_post, insert_user, int_field, raw_title, text_field,
+    AUTHOR, NewPost, SUBSCRIBER, Site, User, body_object, expect_error, expect_status, insert_post,
+    insert_user, int_field, raw_title, text_field,
 };
 use wprs_model::post_defs::PostTypeDef;
 use wprs_php::Value;
@@ -231,30 +231,40 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
         ("aplicacion", 46),
         ("capitulo", 47),
     ] {
-        checks.check(&format!("admin current_user_can('edit_post', {name}) is true"), || {
-            if can(&site, ADMIN.id, b"edit_post", id) {
-                Ok(())
-            } else {
-                Err(format!("the admin is denied edit_post on a published {name}"))
-            }
-        });
+        checks.check(
+            &format!("admin current_user_can('edit_post', {name}) is true"),
+            || {
+                if can(&site, ADMIN.id, b"edit_post", id) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the admin is denied edit_post on a published {name}"
+                    ))
+                }
+            },
+        );
         checks.check(
             &format!("admin current_user_can('delete_post', {name}) is true"),
             || {
                 if can(&site, ADMIN.id, b"delete_post", id) {
                     Ok(())
                 } else {
-                    Err(format!("the admin is denied delete_post on a published {name}"))
+                    Err(format!(
+                        "the admin is denied delete_post on a published {name}"
+                    ))
                 }
             },
         );
     }
-    checks.check("subscriber current_user_can('edit_post', 42) is false", || {
-        if can(&site, SUBSCRIBER.id, b"edit_post", PODCAST_ID) {
-            return Err("a subscriber passes edit_post on a published podcast".to_owned());
-        }
-        Ok(())
-    });
+    checks.check(
+        "subscriber current_user_can('edit_post', 42) is false",
+        || {
+            if can(&site, SUBSCRIBER.id, b"edit_post", PODCAST_ID) {
+                return Err("a subscriber passes edit_post on a published podcast".to_owned());
+            }
+            Ok(())
+        },
+    );
     checks.check(
         "subscriber current_user_can('delete_post', 42) is false",
         || {
@@ -273,15 +283,18 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
             Ok(())
         },
     );
-    checks.check("subscriber current_user_can('read_post', 42) is true", || {
-        // `read_post` of a published post resolves to `read`, which the
-        // subscriber holds.
-        if can(&site, SUBSCRIBER.id, b"read_post", PODCAST_ID) {
-            Ok(())
-        } else {
-            Err("a subscriber is denied read_post on a published podcast".to_owned())
-        }
-    });
+    checks.check(
+        "subscriber current_user_can('read_post', 42) is true",
+        || {
+            // `read_post` of a published post resolves to `read`, which the
+            // subscriber holds.
+            if can(&site, SUBSCRIBER.id, b"read_post", PODCAST_ID) {
+                Ok(())
+            } else {
+                Err("a subscriber is denied read_post on a published podcast".to_owned())
+            }
+        },
+    );
     checks.check(
         "author current_user_can('edit_post', 42 other) is false",
         || {
@@ -300,13 +313,16 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
             Ok(())
         },
     );
-    checks.check("author current_user_can('edit_post', 44 own) is true", || {
-        if can(&site, AUTHOR.id, b"edit_post", OWN_PODCAST_ID) {
-            Ok(())
-        } else {
-            Err("an author is denied edit_post on their own published podcast".to_owned())
-        }
-    });
+    checks.check(
+        "author current_user_can('edit_post', 44 own) is true",
+        || {
+            if can(&site, AUTHOR.id, b"edit_post", OWN_PODCAST_ID) {
+                Ok(())
+            } else {
+                Err("an author is denied edit_post on their own published podcast".to_owned())
+            }
+        },
+    );
     checks.check(
         "author current_user_can('delete_post', 44 own) is true",
         || {
@@ -317,13 +333,16 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
             }
         },
     );
-    checks.check("admin current_user_can('read_post', 43 private) is true", || {
-        if can(&site, ADMIN.id, b"read_post", PRIVATE_PODCAST_ID) {
-            Ok(())
-        } else {
-            Err("the admin is denied read_post on a private podcast".to_owned())
-        }
-    });
+    checks.check(
+        "admin current_user_can('read_post', 43 private) is true",
+        || {
+            if can(&site, ADMIN.id, b"read_post", PRIVATE_PODCAST_ID) {
+                Ok(())
+            } else {
+                Err("the admin is denied read_post on a private podcast".to_owned())
+            }
+        },
+    );
 
     // R2: the REST write paths of the type honour the resolved caps.
     // The DELETE of podcast 42 runs last: it trashes it.
@@ -395,21 +414,27 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
             Ok(())
         },
     );
-    checks.check("DELETE /wp/v2/podcast/44 as author (own) returns 200", || {
-        let reply = site.request("DELETE", b"/wp/v2/podcast/44", b"", None, Some(AUTHOR));
-        expect_status(&reply, 200)?;
-        if text_field(&body_object(&reply)?, "status")? != "trash" {
-            return Err("the author's own podcast was not trashed".to_owned());
-        }
-        Ok(())
-    });
-    checks.check("DELETE /wp/v2/podcast/42 as author (other) returns 403", || {
-        expect_error(
-            &site.request("DELETE", PODCAST_ITEM, b"", None, Some(AUTHOR)),
-            403,
-            "rest_cannot_delete",
-        )
-    });
+    checks.check(
+        "DELETE /wp/v2/podcast/44 as author (own) returns 200",
+        || {
+            let reply = site.request("DELETE", b"/wp/v2/podcast/44", b"", None, Some(AUTHOR));
+            expect_status(&reply, 200)?;
+            if text_field(&body_object(&reply)?, "status")? != "trash" {
+                return Err("the author's own podcast was not trashed".to_owned());
+            }
+            Ok(())
+        },
+    );
+    checks.check(
+        "DELETE /wp/v2/podcast/42 as author (other) returns 403",
+        || {
+            expect_error(
+                &site.request("DELETE", PODCAST_ITEM, b"", None, Some(AUTHOR)),
+                403,
+                "rest_cannot_delete",
+            )
+        },
+    );
     checks.check("DELETE /wp/v2/podcast/42 as subscriber returns 403", || {
         expect_error(
             &site.request("DELETE", PODCAST_ITEM, b"", None, Some(SUBSCRIBER)),
@@ -452,7 +477,9 @@ fn cpts_with_map_meta_cap_resolve_meta_caps_dynamically() {
             ] {
                 let value = type_cap(&body, name)?;
                 if value != expected {
-                    return Err(format!("capabilities.{name} is {value:?}, not {expected:?}"));
+                    return Err(format!(
+                        "capabilities.{name} is {value:?}, not {expected:?}"
+                    ));
                 }
             }
             // The extended caps only a mapped type carries.
