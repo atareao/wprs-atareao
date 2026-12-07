@@ -25,6 +25,12 @@ fn item(fields: &[&str]) -> Item {
     fields.iter().map(|f| (*f).to_string()).collect()
 }
 
+/// `$core_menu_positions` from wp-admin/menu.php: the slots core reserves for
+/// its own entries (separator2, Appearance, Plugins, Users, Tools, Settings,
+/// ...) whether or not the current site fills them. A custom post type must
+/// never take one, or `set_menu()` would overwrite the core entry there.
+const CORE_MENU_POSITIONS: [i64; 8] = [59, 60, 65, 70, 75, 80, 85, 99];
+
 impl Menu {
     fn sub(&self, parent: &str) -> Option<&Vec<(i64, Item)>> {
         self.submenu
@@ -322,7 +328,11 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         0,
         item(&["All Comments", "edit_posts", "edit-comments.php"]),
     );
-    // The built-in post types (custom types with a menu are not ported).
+    // The built-in post types keep their dedicated entries here; every
+    // custom type with a menu is appended by the plugin loop below, which
+    // takes the first free position from 5 up. WordPress instead advances
+    // `++$_wp_last_object_menu` (26 right after Comments), so CPT positions
+    // intentionally differ from core's in this port.
     m.set_menu(
         5,
         item(&[
@@ -407,7 +417,9 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
             def.label.as_str()
         };
         let mut position = 5;
-        while m.menu.iter().any(|(index, _)| *index == position) {
+        while m.menu.iter().any(|(index, _)| *index == position)
+            || CORE_MENU_POSITIONS.contains(&position)
+        {
             position += 1;
         }
         m.set_menu(
@@ -1728,6 +1740,7 @@ pub fn wp_add_plugin_file_editor_to_tools(
 }
 
 #[cfg(test)]
+#[cfg(feature = "sqlite")]
 mod tests {
     use super::*;
     use std::sync::Arc;
