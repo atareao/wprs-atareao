@@ -644,7 +644,6 @@ fn delete_checks_with<C: RestContext>(
         "post_updated",
         "save_post",
         "wp_insert_post",
-        "transition_post_status",
         "wp_insert_post_data",
         "wp_after_insert_post",
     ] {
