@@ -1,0 +1,55 @@
+# wprs quadlet - WPRS native Rust CMS/Block Engine
+# Deploy wprs locally with podman using local image (localhost/atareao/wprs:1.1.6)
+
+[Unit]
+Description=WPRS (WordPress Rust Server)
+Documentation=https://github.com/cullenwebber/wprs
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=wprs
+
+# Imagen construida localmente: podman build --tag=localhost/atareao/wprs:1.1.6 --file=deploy/Dockerfile .
+Image=localhost/atareao/wprs:1.1.6
+
+# Puerto: usar 8081 para evitar conflicto con passt.avx2 en 8080
+PublishPort=127.0.0.1:8081:8080
+
+# NO UserNS=keep-id - causa fallo de conexión a base de datos
+
+# Variables de entorno — configuración NO sensible
+Environment=WPRS_SITE_URL=http://localhost:8081
+Environment=WPRS_ADMIN_EMAIL=admin@example.com
+Environment=WPRS_ADMIN_PASSWORD=admin123
+Environment=WPRS_DB_DRIVER=sqlite
+Environment=WPRS_SQLITE_PATH=/srv/wprs/wp-content/database/site.sqlite
+# Semilla para generar claves determinísticas que persistan entre reinicios
+Environment=WPRS_SECRET_SEED=abd1c277ea2fd2a7fd91278a94460a0ff99d888e84545dceb9100ed0341e36f0
+# Entorno local: habilita application passwords sobre HTTP (is_supported)
+Environment=WP_ENVIRONMENT_TYPE=local
+
+# Persistent volumes - critical for data survival
+Volume=wprs-uploads.volume:/srv/wprs/wp-content/uploads:z
+Volume=wprs-languages.volume:/srv/wprs/wp-content/languages:z
+Volume=wprs-cache.volume:/srv/wprs/wp-content/cache:z
+Volume=wprs-database.volume:/srv/wprs/wp-content/database:z
+Volume=wprs-logs.volume:/var/log/wprs:z
+
+# Resource limits and hardening
+Memory=512m
+DropCapability=ALL
+NoNewPrivileges=true
+
+# Healthcheck (healthcheck runs inside container on port 8080)
+HealthCmd=curl -fsS http://127.0.0.1:8080/__wprs/health
+HealthInterval=15s
+HealthRetries=3
+HealthStartPeriod=10s
+
+[Service]
+Restart=always
+TimeoutStartSec=30
+
+[Install]
+WantedBy=default.target
