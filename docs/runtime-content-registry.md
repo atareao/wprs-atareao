@@ -78,3 +78,25 @@ cargo clippy --workspace --all-targets -- -D warnings
 - Descubrimiento runtime de plugins y temas (opción A de `docs/EXTENSIONS.md`).
 - `register_meta` por CPT y campos REST declarativos (etapa S3 de `plans/PLAN-002.md`).
 - Migración de roles cuando la instalación ya tiene `wp_options` con roles persistidos.
+
+## Reutilización de capacidades integradas (`capability_type => 'post'`)
+
+Un CPT puede declarar como base de capacidad el nombre de un tipo integrado
+(p.ej. `capability_type = ("post", "posts")`, el patrón legacy de WordPress).
+`install_capability_map_with_flags` **no** lo trata como conflicto:
+
+- Solo el **nombre** del post type (`name`) no puede coincidir con un integrado.
+- Si `singular` coincide con un integrado, el CPT resuelve a la **tabla de caps
+  del integrado**, indexada por su propio `name`, sin sombrear el integrado ni
+  crear caps nuevas.
+- Los CPT reutilizadores **no** añaden pares a `EXTRA_PAIRS`, por lo que
+  `populate_roles` no concede caps fantasma (comportamiento WP: registrar con
+  `capability_type => 'post'` no toca roles).
+
+Hotfix `v1.1.1` (#46): antes de este cambio el binario abortaba al arrancar con
+`content type name conflicts with a built-in type: post`.
+
+```bash
+# Regresión cubierta en el test único de instalación (OnceLock de proceso):
+cargo test -p wprs-auth capabilities
+```

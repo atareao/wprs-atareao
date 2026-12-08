@@ -633,11 +633,26 @@ pub fn should_render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<bool
 }
 
 /// render_block_core_navigation_link's $is_active: the link's entity is the
-/// queried object and that object has the link kind's property.
+/// queried object and that object has the link kind's property. On a post type
+/// archive the queried object is the post type, matched through its archive
+/// link.
 pub fn is_active<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<bool, ThemeError> {
     let main = ctx.theme_state().main.clone().unwrap_or_default();
-    if main.flags.is_post_type_archive && string(block, "url").is_some_and(|u| !u.is_empty()) {
-        return unsupported("navigation links on post type archives");
+    if main.flags.is_post_type_archive {
+        // The queried object is the post type itself, which get_queried_object()
+        // models as (None, 0); the link is active when its url addresses the
+        // post type's archive link instead.
+        let post_type = match main.vars.get(&Key::from_bytes(b"post_type".to_vec())) {
+            Some(Value::String(name)) if !name.is_empty() && name != b"0" => {
+                String::from_utf8_lossy(name).into_owned()
+            }
+            _ => String::new(),
+        };
+        let url = string(block, "url").unwrap_or_default();
+        if !post_type.is_empty() && !url.is_empty() {
+            let archive = wprs_feeds::permalinks::get_post_type_archive_link(ctx, &post_type)?;
+            return Ok(archive.is_some_and(|link| same_url_path(&link, &url)));
+        }
     }
     let id = match attribute(block, &["id"]) {
         Some(value) if value.to_bool() => value.to_int(),
@@ -659,6 +674,33 @@ pub fn is_active<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<bool, Th
         (_, Some(_)) => false,
         (_, None) => false,
     })
+}
+
+/// Whether two URLs address the same resource: both come from the site (the
+/// archive link and the block's url attribute), so their scheme and authority
+/// prefixes are dropped and the rest is compared without a trailing slash.
+fn same_url_path(left: &[u8], right: &[u8]) -> bool {
+    url_path(left) == url_path(right)
+}
+
+/// A URL's path, its query string included so `?post_type=` links stay
+/// distinct: everything from the first `/` after the authority, with any
+/// trailing slashes removed.
+fn url_path(url: &[u8]) -> &[u8] {
+    let after_scheme = match url.windows(3).position(|window| window == b"://") {
+        Some(scheme_end) => &url[scheme_end + 3..],
+        None => url,
+    };
+    let Some(path_start) = after_scheme.iter().position(|byte| *byte == b'/') else {
+        // A bare authority: the site root, never a post type archive.
+        return b"";
+    };
+    let path = &after_scheme[path_start..];
+    let end = path
+        .iter()
+        .rposition(|byte| *byte != b'/')
+        .map_or(0, |last| last + 1);
+    &path[..end]
 }
 
 /// The dynamic blocks this module renders (their render_callback).

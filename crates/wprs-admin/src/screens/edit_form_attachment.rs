@@ -34,13 +34,15 @@ fn can(ctx: &mut Ctx, cap: &str, args: &[Value]) -> Result<bool> {
 }
 
 /// The attachment post type's labels and capabilities.
-pub(crate) const ATTACHMENT: EditorType = EditorType {
+pub(crate) static ATTACHMENT: EditorType = EditorType {
     name: "attachment",
     singular: "Media File",
     add_new_item: "Add Media File",
     edit_item: "Edit Media",
+    view_item: "View Media File",
     edit_posts: "edit_posts",
     create_posts: "upload_files",
+    rest_base: "media",
 };
 
 /// The meta boxes register_and_do_post_meta_boxes() adds for an

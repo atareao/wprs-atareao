@@ -25,6 +25,12 @@ fn item(fields: &[&str]) -> Item {
     fields.iter().map(|f| (*f).to_string()).collect()
 }
 
+/// `$core_menu_positions` from wp-admin/menu.php: the slots core reserves for
+/// its own entries (separator2, Appearance, Plugins, Users, Tools, Settings,
+/// ...) whether or not the current site fills them. A custom post type must
+/// never take one, or `set_menu()` would overwrite the core entry there.
+const CORE_MENU_POSITIONS: [i64; 8] = [59, 60, 65, 70, 75, 80, 85, 99];
+
 impl Menu {
     fn sub(&self, parent: &str) -> Option<&Vec<(i64, Item)>> {
         self.submenu
@@ -322,7 +328,11 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         0,
         item(&["All Comments", "edit_posts", "edit-comments.php"]),
     );
-    // The built-in post types (custom types with a menu are not ported).
+    // The built-in post types keep their dedicated entries here; every
+    // custom type with a menu is appended by the plugin loop below, which
+    // takes the first free position from 5 up. WordPress instead advances
+    // `++$_wp_last_object_menu` (26 right after Comments), so CPT positions
+    // intentionally differ from core's in this port.
     m.set_menu(
         5,
         item(&[
@@ -385,6 +395,56 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         10,
         item(&["Add Page", "edit_pages", "post-new.php?post_type=page"]),
     );
+    // wp-admin/menu.php's plugin post type loop: every registered type with
+    // UI (`show_ui`/`show_in_menu` derive from `public`; the built-ins keep
+    // their dedicated entries above) gets a top-level `edit.php?post_type=`
+    // entry. A definition carries no `menu_position`/`menu_icon`, so the
+    // entry takes the next free position of the object menu group and the
+    // `dashicons-admin-post` fallback icon. Labels follow
+    // register_post_type() with only a `label`: `menu_name`/`all_items`
+    // fall back to it (_get_custom_object_labels()) and `add_new_item`
+    // keeps the hierarchy's default ("Add Post").
+    for def in wprs_model::registry::all_post_type_defs() {
+        if !def.public {
+            continue;
+        }
+        let edit_posts = format!("edit_{}", def.capability_type.1);
+        let file = format!("edit.php?post_type={}", def.name);
+        let new_file = format!("post-new.php?post_type={}", def.name);
+        let menu_name = if def.label.is_empty() {
+            def.name.as_str()
+        } else {
+            def.label.as_str()
+        };
+        let mut position = 5;
+        while m.menu.iter().any(|(index, _)| *index == position)
+            || CORE_MENU_POSITIONS.contains(&position)
+        {
+            position += 1;
+        }
+        m.set_menu(
+            position,
+            item(&[
+                menu_name,
+                &edit_posts,
+                &file,
+                "",
+                &format!("menu-top menu-icon-{}", def.name),
+                &format!("menu-posts-{}", def.name),
+                "dashicons-admin-post",
+            ]),
+        );
+        m.set_sub(&file, 5, item(&[menu_name, &edit_posts, &file]));
+        m.set_sub(
+            &file,
+            10,
+            item(&[
+                super::editor::default_label("add_new_item", def.hierarchical),
+                &edit_posts,
+                &new_file,
+            ]),
+        );
+    }
     m.set_menu(
         59,
         item(&["", "read", "separator2", "", "wp-menu-separator"]),
@@ -1677,4 +1737,379 @@ pub fn wp_add_plugin_file_editor_to_tools(
         "edit_plugins",
         "plugin-editor.php",
     ))
+}
+
+#[cfg(test)]
+#[cfg(feature = "sqlite")]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use wprs_model::post_defs::{ContentDefs, PostTypeDef};
+
+    use crate::Ctx;
+
+    /// A throwaway SQLite file, removed (with its WAL sidecars) when the test
+    /// finishes so the suite leaves `$TMPDIR` clean.
+    struct TempDb(std::path::PathBuf);
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut candidate = self.0.clone().into_os_string();
+                candidate.push(suffix);
+                let _ = std::fs::remove_file(candidate);
+            }
+        }
+    }
+
+    /// A request-scoped context over a throwaway SQLite site carrying the
+    /// options the menu pipeline reads. The guard is returned first so it
+    /// drops after the context (and its connection).
+    fn ctx(method: &str) -> (TempDb, Ctx) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let path = std::env::temp_dir().join(format!(
+            "wprs-admin-menu-{}-{nanos}.sqlite",
+            std::process::id()
+        ));
+        let guard = TempDb(path.clone());
+        let config = wprs_db::DatabaseConfig::sqlite(path.to_string_lossy().into_owned());
+        wprs_db::Database::initialize_fresh(&config, |database, mut connection| {
+            let mut result = Ok(());
+            for (name, value) in [
+                (
+                    b"wprs_db_version".as_slice(),
+                    wprs_db::WPRS_DB_VERSION.as_bytes(),
+                ),
+                (b"db_version".as_slice(), wprs_db::DB_VERSION.as_bytes()),
+                (b"siteurl".as_slice(), b"https://example.test".as_slice()),
+                (b"home".as_slice(), b"https://example.test".as_slice()),
+                (b"blog_charset".as_slice(), b"UTF-8".as_slice()),
+                (b"html_type".as_slice(), b"text/html".as_slice()),
+                (b"blogname".as_slice(), b"Example".as_slice()),
+                (b"permalink_structure".as_slice(), b"".as_slice()),
+                (b"timezone_string".as_slice(), b"".as_slice()),
+                (b"blog_public".as_slice(), b"1".as_slice()),
+            ] {
+                if let Err(error) = database.insert_option_row(&mut connection, name, value, b"on")
+                {
+                    result = Err(error);
+                    break;
+                }
+            }
+            (connection, result)
+        })
+        .expect("initialise the temporary sqlite schema");
+        let database =
+            Arc::new(wprs_db::Database::connect(&config).expect("connect the temporary db"));
+        let connection = database.connection().expect("checkout a connection");
+        (guard, Ctx::new(method, database, connection))
+    }
+
+    /// The `atareao-functionality` post type declarations, in registration
+    /// order: `capability_type` ("post", "posts") and `map_meta_cap` true for
+    /// every type — what WordPress's `set_props` derives for the legacy
+    /// `'capability_type' => 'post'` registration without explicit caps.
+    fn plugin_defs() -> Vec<PostTypeDef> {
+        let mut tutorial = PostTypeDef::new("tutorial").expect("valid tutorial definition");
+        tutorial.label = "Tutorial".into();
+        tutorial.has_archive = true;
+        tutorial.archive_slug = Some("tutoriales".into());
+        tutorial.rewrite_slug = Some("tutorial".into());
+        let mut capitulo = PostTypeDef::new("capitulo").expect("valid capitulo definition");
+        capitulo.label = "Capítulo".into();
+        capitulo.rewrite_slug = Some("tutorial/%tutorial_slug%".into());
+        let mut aplicacion = PostTypeDef::new("aplicacion").expect("valid aplicacion definition");
+        aplicacion.label = "Aplicación".into();
+        aplicacion.has_archive = true;
+        aplicacion.archive_slug = Some("aplicaciones".into());
+        aplicacion.rewrite_slug = Some("aplicacion".into());
+        let mut podcast = PostTypeDef::new("podcast").expect("valid podcast definition");
+        podcast.label = "Podcast".into();
+        podcast.has_archive = true;
+        podcast.rewrite_slug = Some("podcast".into());
+        let mut software = PostTypeDef::new("software").expect("valid software definition");
+        software.label = "Software".into();
+        software.has_archive = true;
+        software.rewrite_slug = Some("software".into());
+        for def in [
+            &mut tutorial,
+            &mut capitulo,
+            &mut aplicacion,
+            &mut podcast,
+            &mut software,
+        ] {
+            def.capability_type = ("post".into(), "posts".into());
+            def.map_meta_cap = true;
+            def.rest_base = Some(def.name.clone());
+        }
+        vec![tutorial, capitulo, aplicacion, podcast, software]
+    }
+
+    /// A private post type: `show_ui`/`show_in_menu` derive from `public`, so
+    /// `public = false` means no admin screens and no menu entry.
+    fn hidden_def() -> PostTypeDef {
+        let mut def = PostTypeDef::new("secreto").expect("valid secreto definition");
+        def.label = "Secreto".into();
+        def.public = false;
+        def.publicly_queryable = false;
+        def.show_in_rest = false;
+        def.capability_type = ("post".into(), "posts".into());
+        def.rest_base = Some(def.name.clone());
+        def
+    }
+
+    /// Installs the plugin declarations once per process; a previous install
+    /// (another test module in this binary) wins and this one becomes a no-op.
+    fn install_types() {
+        static ONCE: OnceLock<()> = OnceLock::new();
+        ONCE.get_or_init(|| {
+            let mut defs = plugin_defs();
+            defs.push(hidden_def());
+            if let Err(error) = wprs_model::registry::install_content(&ContentDefs {
+                post_types: defs,
+                taxonomies: Vec::new(),
+            }) {
+                assert!(
+                    matches!(
+                        error,
+                        wprs_model::registry::ContentInstallError::AlreadyInstalled
+                    ),
+                    "install the test content definitions: {error:?}"
+                );
+            }
+        });
+    }
+
+    /// wp_users/wp_usermeta rows making user 1 hold `role`.
+    fn login_as(ctx: &mut Ctx, role: &str) {
+        wprs_auth::roles::populate(ctx).expect("populate the default roles");
+        let p = ctx.table_prefix();
+        ctx.query_execute(&format!(
+            "INSERT INTO {p}users (user_login, user_pass) VALUES ('{role}', 'x')"
+        ))
+        .expect("insert the user");
+        // update_user_meta() stores the capabilities map through the storage
+        // layer (`{"<role>":true}`), which is the form load_user() decodes.
+        let mut caps = wprs_php::PhpArray::new();
+        caps.insert(
+            wprs_php::Key::from_bytes(role.as_bytes().to_vec()),
+            wprs_php::Value::Bool(true),
+        );
+        let stored = wprs_php::encode_stored(&wprs_php::Value::Array(caps))
+            .expect("serialise the role capabilities");
+        let stored = String::from_utf8(stored).expect("the role json is ascii");
+        ctx.query_execute(&format!(
+            "INSERT INTO {p}usermeta (user_id, meta_key, meta_value) \
+             VALUES (1, 'wp_capabilities', '{stored}')"
+        ))
+        .expect("insert the role");
+        ctx.current_user = 1;
+    }
+
+    /// The built admin menu of `pagenow` for the current user.
+    fn build_admin_menu(ctx: &mut Ctx, pagenow: &'static str) -> Admin {
+        install_types();
+        let mut admin = Admin::new(ctx, pagenow).expect("admin state");
+        assert!(
+            build(ctx, &mut admin).expect("menu pipeline runs"),
+            "access"
+        );
+        admin
+    }
+
+    /// The rendered markup of one top-level menu item: from its
+    /// `menu-posts-<name>` id to the next top-level item.
+    fn menu_item_slice<'a>(html: &'a str, name: &str) -> &'a str {
+        let start = html
+            .find(&format!("id=\"menu-posts-{name}\""))
+            .unwrap_or_else(|| panic!("no menu entry for {name} in {html}"));
+        let rest = &html[start..];
+        let end = rest.find("\n\t<li").unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    /// Scenario: CPT público aparece en el menú — the five plugin post types
+    /// get a top-level entry (`edit.php?post_type=<name>`, plural label,
+    /// dashicon, `menu-icon-<type>` classes) with All/Add submenus.
+    #[test]
+    fn custom_post_types_get_a_top_level_entry_with_all_and_add_submenus() {
+        let (_site, mut ctx) = ctx("GET");
+        login_as(&mut ctx, "administrator");
+        let mut admin = build_admin_menu(&mut ctx, "index.php");
+        let html = output(&mut ctx, &mut admin).expect("menu renders");
+        for def in plugin_defs() {
+            let slice = menu_item_slice(&html, &def.name);
+            let file = format!("edit.php?post_type={}", def.name);
+            let new_file = format!("post-new.php?post_type={}", def.name);
+            // The dashicon fallback for a definition without menu_icon.
+            assert!(
+                slice.contains("dashicons-before dashicons-admin-post"),
+                "{} keeps the default dashicon",
+                def.name
+            );
+            // The top-level entry: registration class and the type's label.
+            assert!(
+                slice.contains(&format!("menu-top menu-icon-{}", def.name)),
+                "{} gets its icon class",
+                def.name
+            );
+            assert!(
+                slice.contains(&format!("<div class='wp-menu-name'>{}</div>", def.label)),
+                "{} shows its label",
+                def.name
+            );
+            // The All item opens the list screen under the type's all_items
+            // label (the label for a definition with only `label`).
+            assert!(
+                slice.contains(&format!(
+                    "<a href='{file}' class=\"wp-first-item\">{}</a>",
+                    def.label
+                )),
+                "{} has an All submenu entry",
+                def.name
+            );
+            // The Add item opens the editor under the type's add_new_item
+            // label (the default for a definition with only `label`).
+            assert!(
+                slice.contains(&format!("<a href='{new_file}'>Add Post</a>")),
+                "{} has an Add submenu entry",
+                def.name
+            );
+        }
+    }
+
+    /// Scenario: Posición y orden compatibles con WordPress — the custom
+    /// entries take free positions of the object menu group right after
+    /// Posts (5), skipping the occupied Media/Links/Pages/Comments slots, in
+    /// registration order.
+    #[test]
+    fn custom_post_type_positions_fill_free_slots_after_posts_in_registration_order() {
+        let (_site, mut ctx) = ctx("GET");
+        login_as(&mut ctx, "administrator");
+        let admin = build_admin_menu(&mut ctx, "index.php");
+        let position_of = |file: &str| {
+            admin
+                .menu
+                .menu
+                .iter()
+                .find(|(_, entry)| entry[2] == file)
+                .map(|(index, _)| *index)
+                .unwrap_or_else(|| panic!("no menu position for {file}"))
+        };
+        assert_eq!(
+            position_of("edit.php?post_type=tutorial"),
+            6,
+            "tutorial takes the first free slot after Posts"
+        );
+        assert_eq!(position_of("edit.php?post_type=capitulo"), 7);
+        assert_eq!(position_of("edit.php?post_type=aplicacion"), 8);
+        assert_eq!(position_of("edit.php?post_type=podcast"), 9);
+        // Media holds 10, so software continues at 11; Comments keeps 25.
+        assert_eq!(position_of("edit.php?post_type=software"), 11);
+        assert_eq!(
+            position_of("edit-comments.php"),
+            25,
+            "Comments keeps its default position"
+        );
+    }
+
+    /// Scenario: CPT sin show_ui no aparece — a private post type (its
+    /// registration derives a falsy show_ui) gets no menu entry at all.
+    #[test]
+    fn post_types_without_show_ui_get_no_menu_entry() {
+        let (_site, mut ctx) = ctx("GET");
+        login_as(&mut ctx, "administrator");
+        let mut admin = build_admin_menu(&mut ctx, "index.php");
+        let html = output(&mut ctx, &mut admin).expect("menu renders");
+        assert!(!html.contains("post_type=secreto"), "no list screen link");
+        assert!(!html.contains("menu-posts-secreto"), "no menu id");
+        assert!(
+            !admin
+                .menu
+                .menu
+                .iter()
+                .any(|(_, entry)| entry[2].contains("post_type=secreto")),
+            "no top-level entry in the menu table"
+        );
+    }
+
+    /// Scenario: Sin capacidad no aparece (nopriv) — a subscriber lacks
+    /// edit_posts, so the custom entries land in the nopriv registries and
+    /// stay out of the rendered menu.
+    #[test]
+    fn a_user_without_edit_posts_omits_the_custom_types_into_nopriv() {
+        let (_site, mut ctx) = ctx("GET");
+        login_as(&mut ctx, "subscriber");
+        let mut admin = build_admin_menu(&mut ctx, "index.php");
+        let html = output(&mut ctx, &mut admin).expect("menu renders");
+        assert!(!html.contains("post_type=podcast"), "no rendered entry");
+        for def in plugin_defs() {
+            let file = format!("edit.php?post_type={}", def.name);
+            assert!(
+                admin.menu.menu_nopriv.contains(&file),
+                "{file} lands in menu_nopriv"
+            );
+            assert!(
+                admin
+                    .menu
+                    .submenu_nopriv
+                    .iter()
+                    .any(|(p, f)| p == &file && f == &file),
+                "{file} All entry lands in submenu_nopriv"
+            );
+            assert!(
+                admin.menu.submenu_nopriv.iter().any(
+                    |(p, f)| p == &file && f == &format!("post-new.php?post_type={}", def.name)
+                ),
+                "{} Add entry lands in submenu_nopriv",
+                def.name
+            );
+        }
+    }
+
+    /// Scenario: Estado activo del menú en pantallas CPT — with the screen's
+    /// $typenow, get_admin_page_parent() resolves the type's own menu, and the
+    /// rendered item opens as current; post-new.php highlights the Add item.
+    #[test]
+    fn custom_type_screens_mark_their_menu_entry_current() {
+        let (_site, mut ctx) = ctx("GET");
+        login_as(&mut ctx, "administrator");
+        let mut admin = build_admin_menu(&mut ctx, "edit.php");
+        admin.typenow = "podcast".into();
+        // The screen's get_admin_page_parent(): the custom type's own menu.
+        assert_eq!(
+            get_admin_page_parent(&mut admin),
+            "edit.php?post_type=podcast"
+        );
+        admin.submenu_file = Some("edit.php?post_type=podcast".into());
+        let html = output(&mut ctx, &mut admin).expect("menu renders");
+        let slice = menu_item_slice(&html, "podcast");
+        assert!(
+            slice.contains("wp-has-current-submenu wp-menu-open"),
+            "the podcast menu opens on its list screen"
+        );
+        assert!(
+            slice.contains(
+                "<a href='edit.php?post_type=podcast' class=\"wp-first-item current\" \
+                 aria-current=\"page\">"
+            ),
+            "the All item is current: {slice}"
+        );
+        // post-new.php: the screen sets the Add item as the submenu file.
+        admin.submenu_file = Some("post-new.php?post_type=podcast".into());
+        let html = output(&mut ctx, &mut admin).expect("menu renders");
+        let slice = menu_item_slice(&html, "podcast");
+        assert!(
+            slice.contains(
+                "<a href='post-new.php?post_type=podcast' class=\"current\" \
+                 aria-current=\"page\">"
+            ),
+            "the Add item is current: {slice}"
+        );
+    }
 }

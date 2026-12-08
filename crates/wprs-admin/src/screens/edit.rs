@@ -348,7 +348,9 @@ pub fn prepare(
         "edit_posts_per_page",
         "edit_post_per_page",
         "edit_page_per_page",
-        "request",
+        // "request" is deliberately absent: WP applies that filter only in
+        // WP::parse_request() and wp-admin list-table screens build their
+        // query vars without it, so callbacks on it are irrelevant here.
         "editable_slug",
         "quick_edit_custom_box",
         "bulk_edit_custom_box",

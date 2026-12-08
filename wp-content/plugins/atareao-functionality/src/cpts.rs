@@ -33,8 +33,6 @@ fn tutorial() -> PostTypeDef {
     def.has_archive = true;
     // `/tutoriales/`, distinct from the `/tutorial/<slug>/` single base.
     def.archive_slug = Some("tutoriales".to_owned());
-    // The legacy site maps the tutorial capabilities to their meta caps.
-    def.map_meta_cap = true;
     def.rewrite_slug = Some(TUTORIAL.to_owned());
     def
 }
@@ -94,11 +92,15 @@ fn base(name: &str, label: &str) -> PostTypeDef {
         exclude_from_search: false,
         hierarchical: false,
         has_archive: false,
-        // Archive slug and meta-cap mapping are per type: tutorials and
-        // applications archive under a plural slug, podcast/software keep the
-        // `rewrite_slug` base (`/podcast/`, `/software/`). See the builders.
+        // Archive slug is per type: tutorials and applications archive under
+        // a plural slug, podcast/software keep the `rewrite_slug` base
+        // (`/podcast/`, `/software/`). See the builders.
         archive_slug: None,
-        map_meta_cap: false,
+        // The legacy registration is `'capability_type' => 'post'` with no
+        // capabilities argument; WordPress's `WP_Post_Type::set_props` turns
+        // `map_meta_cap` on for such a core capability type, so the meta caps
+        // resolve per author and status (the legacy site maps them too).
+        map_meta_cap: true,
         query_var: Some(name.to_owned()),
         rewrite_slug: None,
         // The legacy site does not set `rest_base`, so WordPress exposes the
@@ -159,6 +161,14 @@ mod tests {
         assert!(def.publicly_queryable);
         assert!(def.show_in_rest);
         assert!(!def.hierarchical);
+        // WP's `set_props` turns `map_meta_cap` on for a `capability_type`
+        // `post` registration without explicit capabilities; the legacy site
+        // resolves the meta caps per author and status for every CPT.
+        assert!(
+            def.map_meta_cap,
+            "post type {:?} must map its meta capabilities",
+            def.name
+        );
         assert_eq!(def.rest_base.as_deref(), Some(expected_rest_base));
         assert_eq!(def.query_var.as_deref(), Some(def.name.as_str()));
         assert_eq!(def.rewrite_slug.as_deref(), Some(expected_rewrite));
@@ -172,7 +182,6 @@ mod tests {
         assert_common(&def, "tutorial", "tutorial");
         assert!(def.has_archive);
         assert_eq!(def.archive_slug.as_deref(), Some("tutoriales"));
-        assert!(def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -182,7 +191,6 @@ mod tests {
         assert_common(&def, "capitulo", "tutorial/%tutorial_slug%");
         assert!(!def.has_archive);
         assert_eq!(def.archive_slug, None);
-        assert!(!def.map_meta_cap);
         let mut supports = legacy_supports();
         supports.push(PostTypeFeature::PageAttributes);
         assert_eq!(def.supports, supports);
@@ -194,7 +202,6 @@ mod tests {
         assert_common(&def, "aplicacion", "aplicacion");
         assert!(def.has_archive);
         assert_eq!(def.archive_slug.as_deref(), Some("aplicaciones"));
-        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -204,7 +211,6 @@ mod tests {
         assert_common(&def, "podcast", "podcast");
         assert!(def.has_archive);
         assert_eq!(def.archive_slug, None);
-        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
@@ -214,19 +220,18 @@ mod tests {
         assert_common(&def, "software", "software");
         assert!(def.has_archive);
         assert_eq!(def.archive_slug, None);
-        assert!(!def.map_meta_cap);
         assert_eq!(def.supports, legacy_supports());
     }
 
     #[test]
-    fn only_tutorial_maps_meta_capabilities() {
-        let defs = post_types();
-        let mapped: Vec<&str> = defs
-            .iter()
-            .filter(|def| def.map_meta_cap)
-            .map(|def| def.name.as_str())
-            .collect();
-        assert_eq!(mapped, [TUTORIAL]);
+    fn every_cpt_maps_meta_capabilities() {
+        for def in post_types() {
+            assert!(
+                def.map_meta_cap,
+                "post type {:?} must map its meta capabilities",
+                def.name
+            );
+        }
     }
 
     #[test]

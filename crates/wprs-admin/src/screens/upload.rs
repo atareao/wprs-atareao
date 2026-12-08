@@ -321,7 +321,9 @@ pub(crate) fn prepare(
     admin.enqueue_script("media")?;
     // wp_edit_attachments_query_vars() of a query without `s`: every value
     // left is empty or ignored, so queryVars is an empty object.
-    for hook in ["upload_per_page", "edit_posts_per_page", "request"] {
+    // No "request" check: WP applies that filter only in WP::parse_request()
+    // and this screen never runs it, so callbacks on it are irrelevant here.
+    for hook in ["upload_per_page", "edit_posts_per_page"] {
         require_unhooked(ctx, hook)?;
     }
     let admin_url = login::admin_url(ctx, "", "admin")?;

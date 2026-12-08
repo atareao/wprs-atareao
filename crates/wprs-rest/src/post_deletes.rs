@@ -1,6 +1,14 @@
 //! class-wp-rest-posts-controller.php::delete_item, post.php::wp_trash_post
 //! and wp_delete_post for draft, pending, private, published and trashed
 //! posts without children (trashing refuses posts with comments).
+//!
+//! REST parity with trunk: `force=true` calls wp_delete_post( $id, true )
+//! from any status; without it a live post is trashed and a trashed one is
+//! refused with 410 rest_already_trashed. Trunk's forced delete runs from
+//! any status, so `force=true` accepts every registered post status (the
+//! registry's POST_STATUSES: future, inherit and the request-* ones among
+//! them); custom statuses stay Unsupported. Without force only draft,
+//! pending, trash, publish and private move.
 use crate::post_writes::{field, model_error, param, row_fields, set, site_time};
 use crate::{
     Matched, Outcome, RestContext, RestError, RestErrorResponse, RestResponse, assoc, posts,
@@ -61,15 +69,22 @@ pub(crate) fn delete<C: RestContext + 'static>(
             status: 410,
         }));
     }
-    // Published and private posts (and published patterns, deleted with
-    // force from the Patterns screens) are deleted or trashed too.
-    if !matches!(
+    // Trunk's wp_delete_post( $id, true ) deletes from any status, so force
+    // accepts every registered status (custom ones stay Unsupported); the
+    // trashing branch keeps the five statuses wp_trash_post moves.
+    if force {
+        if wprs_model::registry::post_status(&status).is_none() {
+            return unsupported("REST force deletion of a post with an unknown status");
+        }
+    } else if !matches!(
         status.as_slice(),
         b"draft" | b"pending" | b"trash" | b"publish" | b"private"
     ) {
         return unsupported("REST deletion outside draft/pending/private/publish/trash posts");
     }
     delete_checks_with(ctx, ty, id, &status, true)?;
+    // force is trunk parity: wp_delete_post( $id, true ) runs from any
+    // status, the trashed posts and the live ones alike.
     if force {
         crate::require_unhooked(ctx, "pre_delete_post")?;
         let previous = posts::written_response(ctx, ty, id)?.data;
@@ -154,10 +169,15 @@ pub fn wp_delete_post<C: RestContext>(
     };
     let status = field(&post, "post_status");
     let trashable = ty.name == "post" || ty.name == "page";
-    // An auto-draft is only ever force-deleted (wp_delete_auto_drafts).
-    let force_only = status == b"auto-draft" && force;
-    if trashable
-        && !force_only
+    // Trunk deletes a forced post from any status (future, inherit, ...):
+    // force accepts every registered status, custom ones stay Unsupported.
+    // Without force the trashing branch keeps the five statuses it moves (an
+    // auto-draft is only ever force-deleted, wp_delete_auto_drafts).
+    if force {
+        if wprs_model::registry::post_status(&status).is_none() {
+            return unsupported("wp_delete_post of a post with an unknown status");
+        }
+    } else if trashable
         && !matches!(
             status.as_slice(),
             b"draft" | b"pending" | b"trash" | b"publish" | b"private"
@@ -413,6 +433,9 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
         b"page" => &posts::PAGE,
         _ => return unsupported("wp_untrash_post outside posts and pages"),
     };
+    // wp_insert_post() runs wp_transition_post_status (trash → the restored
+    // status): the port recounts the terms inline instead, so every
+    // transition hook stays guarded.
     for hook in [
         "wp_insert_post_parent",
         "wp_insert_post_data",
@@ -421,6 +444,10 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
         "default_category_post_types",
         "set_object_terms",
         "added_term_relationship",
+        "transition_post_status",
+        "trash_to_publish",
+        "publish_post",
+        "publish_page",
     ] {
         crate::require_unhooked(ctx, hook)?;
     }
@@ -457,15 +484,39 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
         "untrash_post",
         &[Value::Int(id), Value::String(previous.clone())],
     );
+    // apply_filters( 'wp_untrash_post_status', ... ): trunk feeds 'draft'
+    // since 5.6 (the wp_untrash_post_set_previous_status() helper returns the
+    // previous status); this port feeds the previous status instead, so an
+    // untrash restores it unless a callback overrides — and draft stays
+    // accepted, the value a trunk-style callback may return.
+    let default = if previous.is_empty() {
+        b"draft".to_vec()
+    } else {
+        previous.clone()
+    };
     let new_status = wprs_hooks::apply_filters(
         ctx,
         "wp_untrash_post_status",
-        Value::String(b"draft".to_vec()),
+        Value::String(default),
         &[Value::Int(id), Value::String(previous.clone())],
     );
-    if !matches!(&new_status, Value::String(s) if s == b"draft") {
-        return unsupported("wp_untrash_post_status other than draft");
-    }
+    let new_status = match &new_status {
+        Value::String(status) if !previous.is_empty() && status == &previous => status.clone(),
+        Value::String(status) if status == b"draft" => status.clone(),
+        _ => return unsupported("wp_untrash_post_status outside the previous status and draft"),
+    };
+    // wp_insert_post(): an unknown post_status falls back to draft, so a
+    // corrupted _wp_trash_meta_status (the previous status path above is the
+    // only one that can name one) restores as a draft instead of being
+    // written raw.
+    let new_status = if wprs_model::registry::post_status(&new_status).is_none() {
+        b"draft".to_vec()
+    } else {
+        new_status
+    };
+    // The restore to publish counts the post for its terms again (the trash
+    // counted it out); read before new_status moves into the row update.
+    let restored_public = new_status == b"publish";
     let desired = ctx
         .query_column(&format!(
             "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = '_wp_desired_post_slug' ORDER BY meta_id ASC LIMIT 1"
@@ -502,10 +553,10 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
         }
     }
     let parent = Value::String(field(&post, "post_parent")).to_int();
-    let slug = crate::post_save::unique_post_slug(ctx, slug, id, b"draft", ty, parent)?;
+    let slug = crate::post_save::unique_post_slug(ctx, slug, id, &new_status, ty, parent)?;
     let now = wprs_auth::cookie::AuthContext::now(ctx);
     crate::post_writes::sanitize_saved_row(ctx, &mut post)?;
-    set(&mut post, "post_status", b"draft".to_vec());
+    set(&mut post, "post_status", new_status);
     set(&mut post, "post_name", slug);
     set(&mut post, "post_modified", site_time(ctx, now)?);
     set(
@@ -515,6 +566,14 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
     );
     ctx.update_rows("posts", &row_fields(&post), &[("ID", Field::Int(id))])
         .map_err(model_error)?;
+    // _update_term_count_on_transition_post_status: the restore to publish
+    // counts the post for its terms again (the trash counted it out).
+    if restored_public {
+        for (taxonomy, _) in ty.taxonomies {
+            let tt_ids = crate::post_save::object_tt_ids(ctx, id, taxonomy)?;
+            crate::post_save::update_term_count(ctx, &tt_ids, taxonomy)?;
+        }
+    }
     if ty.name == "post" && crate::post_save::object_tt_ids(ctx, id, "category")?.is_empty() {
         let default = wprs_options::get(ctx, "default_category", None)?.to_int();
         if default != 0 {
@@ -627,8 +686,9 @@ fn delete_checks_with<C: RestContext>(
         return unsupported("deleting posts with scheduled publish_future_post events");
     }
     for hook in [
-        "delete_post_revision",
-        "deleted_post_revision",
+        // wp_delete_post_revision() fires this explicit action after the
+        // revision is gone; the port never fires it (delete_rows deletes the
+        // revisions directly), so it stays guarded.
         "wp_delete_post_revision",
         "delete_postmeta",
         "deleted_postmeta",
@@ -646,6 +706,10 @@ fn delete_checks_with<C: RestContext>(
         "wp_insert_post",
         "wp_insert_post_data",
         "wp_after_insert_post",
+        // delete_rows cleans the post cache of every row it deletes (post
+        // and each revision) but never fires the action, like the other
+        // write paths that clean the cache inline.
+        "clean_post_cache",
     ] {
         crate::require_unhooked(ctx, hook)?;
     }
@@ -719,27 +783,6 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
         _ => Vec::new(),
     };
     let post_type = String::from_utf8_lossy(&post_type).into_owned();
-    // Each revision goes through wp_delete_post() too, firing these hooks
-    // for the revision first; only the post's own firing is ported.
-    if !ctx
-        .query_column(&format!(
-            "SELECT ID FROM {prefix}posts WHERE post_parent = {id} AND post_type = 'revision' LIMIT 1"
-        ))?
-        .is_empty()
-    {
-        for hook in [
-            "pre_delete_post",
-            "before_delete_post",
-            "delete_post",
-            "deleted_post",
-            "after_delete_post",
-            "delete_post_revision",
-            "deleted_post_revision",
-            "clean_post_cache",
-        ] {
-            crate::require_unhooked(ctx, hook)?;
-        }
-    }
     let both = |id: i64, post: &Value| [Value::Int(id), post.clone()];
     wprs_hooks::do_action(ctx, "before_delete_post", &both(id, &post_value));
     // Comments go newest first, with comment counting deferred: the recount
@@ -818,34 +861,63 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
     ids.push(id);
     let post = id;
     for id in ids {
-        if id == post {
-            // do_action( 'delete_post' ) after the meta goes:
-            // _wp_delete_post_menu_item().
-            ctx.query_column(&format!(
-                "DELETE FROM {prefix}postmeta WHERE post_id = {id}"
-            ))?;
-            crate::term_writes::delete_post_menu_items(ctx, id)?;
-            wprs_hooks::do_action(ctx, "delete_post", &both(id, &post_value));
-            wprs_hooks::do_action(
+        // Every row goes through wp_delete_post(): the revisions fire the
+        // same hooks with their own rows (the dynamic names for a revision
+        // are delete_post_revision / deleted_post_revision) and the post
+        // keeps its menu-item cleanup.
+        let is_post = id == post;
+        let type_name = if is_post {
+            post_type.clone()
+        } else {
+            "revision".to_owned()
+        };
+        let value = if is_post {
+            post_value.clone()
+        } else {
+            match posts::get_post(ctx, id)? {
+                Some(row) => wprs_query::post_functions::wp_post_value(&row),
+                None => continue,
+            }
+        };
+        if !is_post {
+            // Each revision goes through wp_delete_post_revision():
+            // wp_delete_post( $revision_id ) applies pre_delete_post to the
+            // revision first, and a callback that answers with a value keeps
+            // it (the loop keeps going, so the post itself still goes).
+            let check = wprs_hooks::apply_filters(
                 ctx,
-                &format!("delete_post_{post_type}"),
-                &both(id, &post_value),
+                "pre_delete_post",
+                Value::Null,
+                &[value.clone(), Value::Bool(false)],
             );
+            if !matches!(check, Value::Null) {
+                continue;
+            }
+            wprs_hooks::do_action(ctx, "before_delete_post", &both(id, &value));
         }
+        // do_action( 'delete_post' ) after the meta goes:
+        // _wp_delete_post_menu_item().
         ctx.query_column(&format!(
             "DELETE FROM {prefix}postmeta WHERE post_id = {id}"
         ))?;
+        if is_post {
+            crate::term_writes::delete_post_menu_items(ctx, id)?;
+        }
+        // Trunk fires the dynamic names first: delete_post_{$post_type}
+        // before delete_post, deleted_post_{$post_type} before deleted_post.
+        wprs_hooks::do_action(ctx, &format!("delete_post_{type_name}"), &both(id, &value));
+        wprs_hooks::do_action(ctx, "delete_post", &both(id, &value));
         ctx.query_column(&format!(
             "DELETE FROM {prefix}term_relationships WHERE object_id = {id}"
         ))?;
         ctx.query_column(&format!("DELETE FROM {prefix}posts WHERE ID = {id}"))?;
-        if id == post {
-            wprs_hooks::do_action(ctx, "deleted_post", &both(id, &post_value));
-            wprs_hooks::do_action(
-                ctx,
-                &format!("deleted_post_{post_type}"),
-                &both(id, &post_value),
-            );
+        wprs_hooks::do_action(ctx, &format!("deleted_post_{type_name}"), &both(id, &value));
+        wprs_hooks::do_action(ctx, "deleted_post", &both(id, &value));
+        // clean_post_cache() runs for every row wp_delete_post deletes,
+        // revision or post; the action stays guarded in delete_checks_with.
+        wprs_query::cache::clean_post_cache(ctx, &[id]);
+        if !is_post {
+            wprs_hooks::do_action(ctx, "after_delete_post", &both(id, &value));
         }
     }
     wprs_hooks::do_action(ctx, "after_delete_post", &both(post, &post_value));

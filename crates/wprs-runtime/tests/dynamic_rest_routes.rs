@@ -764,5 +764,79 @@ fn dynamic_rest_routes_serve_plugin_content() {
         Ok(())
     });
 
+    // R8: OPTIONS help data. rest_handle_options_request builds every
+    // collection route's data from its controller's route options, so the
+    // dynamic post-type collection shares the pinned WP_REST_Posts_Controller
+    // entry and schema of /wp/v2/posts and differs only in its own `_links`
+    // href. The dynamic taxonomies and item routes stay unsupported (the
+    // harness panics on an unsupported route, so they are asserted at the
+    // classification level instead).
+    checks.scenario("R8 OPTIONS help data");
+    checks.check(
+        "OPTIONS /wp/v2/podcast mirrors the posts collection data",
+        || {
+            let dynamic = body_object(&site.request("OPTIONS", PODCASTS, b"", None, None))?;
+            let builtin = body_object(&site.request("OPTIONS", POSTS, b"", None, None))?;
+            let without_links = |mut body: Value| {
+                if let Some(object) = body.as_object_mut() {
+                    object.remove("_links");
+                }
+                body
+            };
+            if without_links(dynamic.clone()) != without_links(builtin) {
+                return Err(format!(
+                    "the dynamic OPTIONS data differs from the posts one: {dynamic}"
+                ));
+            }
+            Ok(())
+        },
+    );
+    checks.check(
+        "OPTIONS /wp/v2/podcast reports the posts controller contract",
+        || {
+            let body = body_object(&site.request("OPTIONS", PODCASTS, b"", None, None))?;
+            if body["namespace"] != "wp/v2" {
+                return Err(format!("unexpected namespace in {body}"));
+            }
+            if body["methods"] != Value::Array(vec!["GET".into(), "POST".into()]) {
+                return Err(format!("unexpected methods in {body}"));
+            }
+            let endpoints = body["endpoints"]
+                .as_array()
+                .ok_or_else(|| format!("missing endpoints in {body}"))?;
+            if endpoints.len() != 2 || endpoints[0]["methods"] != Value::Array(vec!["GET".into()]) {
+                return Err(format!("unexpected endpoints in {body}"));
+            }
+            if endpoints[0]["args"]["context"]["default"] != "view" {
+                return Err(format!("missing the context arg in {body}"));
+            }
+            let schema = body["schema"]
+                .as_object()
+                .ok_or_else(|| format!("missing the schema in {body:?}"))?;
+            if schema["title"] != "post" {
+                return Err(format!("unexpected schema title in {schema:?}"));
+            }
+            if schema["properties"]
+                .as_object()
+                .map(|props| props.is_empty())
+                != Some(false)
+            {
+                return Err(format!("missing schema properties in {schema:?}"));
+            }
+            let links = body["_links"]["self"]
+                .as_array()
+                .ok_or_else(|| format!("missing _links in {body:?}"))?;
+            let href = links
+                .first()
+                .and_then(|link| link["href"].as_str())
+                .ok_or_else(|| format!("missing self href in {body}"))?;
+            let expected = format!("{HOME}/index.php?rest_route=/wp/v2/podcast");
+            if href != expected {
+                return Err(format!("expected self href {expected}, got {href}"));
+            }
+            Ok(())
+        },
+    );
+
     checks.finish();
 }

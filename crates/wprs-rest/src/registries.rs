@@ -1,12 +1,12 @@
 //! Read-only registry endpoints: WP_REST_Menu_Locations_Controller and
 //! WP_REST_Block_Pattern_Categories_Controller (rest-api/endpoints/).
 //!
-//! The bundled block theme registers no classic menu locations, and the
-//! pattern categories are the core registrations of
-//! block-patterns.php::_register_core_block_patterns_and_categories plus
-//! the active bundled block theme's functions.php ones, in registration order
-//! (en_US).
-//! Another active theme or locale refuses.
+//! Block themes register no classic menu locations, and the pattern
+//! categories are the core registrations of
+//! block-patterns.php::_register_core_block_patterns_and_categories plus the
+//! active block theme's functions.php ones, in registration order (en_US).
+//! Only the bundled block themes ship extra categories, so any other block
+//! theme yields the core categories alone.
 use crate::{
     Matched, Outcome, RestContext, RestError, RestErrorResponse, RestResponse, assoc, list,
     require_unhooked, text, unsupported,
@@ -117,15 +117,16 @@ const TWENTY_TWENTY_FOUR_CATEGORIES: &[(&str, &str, &str)] = &[(
     "A collection of full page layouts.",
 )];
 
-/// The active bundled block theme's own pattern categories.
-fn require_bundled_theme<C: RestContext>(
+/// The active block theme's own pattern categories (its functions.php init
+/// registrations): the bundled block themes' extras, or none for any other
+/// block theme — a custom block theme registers no extra categories.
+fn theme_pattern_categories<C: RestContext>(
     ctx: &mut C,
 ) -> Result<&'static [(&'static str, &'static str, &'static str)], RestError> {
     let categories = match wprs_options::get(ctx, "stylesheet", None)? {
         Value::String(s) if s == b"twentytwentyfive" => TWENTY_TWENTY_FIVE_CATEGORIES,
         Value::String(s) if s == b"twentytwentyfour" => TWENTY_TWENTY_FOUR_CATEGORIES,
-        Value::String(s) if s == b"twentytwentythree" => &[],
-        _ => return unsupported("registries of themes other than the bundled block themes"),
+        _ => &[],
     };
     require_english(ctx)?;
     Ok(categories)
@@ -146,8 +147,8 @@ pub(crate) fn menu_locations_permission<C: RestContext>(
     }))
 }
 
-/// get_registered_nav_menus(): the classic theme's locations; the bundled
-/// block theme registers none.
+/// get_registered_nav_menus(): the classic theme's locations; block themes
+/// register none.
 fn registered_nav_menus<C: RestContext>(ctx: &mut C) -> Result<Vec<(String, String)>, RestError> {
     if wprs_theme::classic::loaded(ctx).is_some() {
         match wprs_options::get(ctx, "WPLANG", None)? {
@@ -157,7 +158,7 @@ fn registered_nav_menus<C: RestContext>(ctx: &mut C) -> Result<Vec<(String, Stri
         }
         return Ok(ctx.theme_state().classic.nav_menus.clone());
     }
-    require_bundled_theme(ctx)?;
+    // Any block theme: no classic nav menu locations are registered.
     Ok(Vec::new())
 }
 
@@ -319,7 +320,7 @@ pub(crate) fn pattern_categories<C: RestContext>(ctx: &mut C) -> Outcome {
         }
         return Ok(Ok(RestResponse::new(list(items))));
     }
-    let theme = require_bundled_theme(ctx)?;
+    let theme = theme_pattern_categories(ctx)?;
     let items = CATEGORIES
         .iter()
         .chain(theme)
